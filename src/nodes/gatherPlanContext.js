@@ -501,6 +501,28 @@ module.exports = async function gatherPlanContext(state) {
   // + extracted refs as the seed; the router exits to logConversation and
   // handoffRunner reports status 'needs_plan'.
   const _gatherMsg = resolvedMessage || message || '';
+
+  // ── Plan-rules emit seam — the rules table is coverage ───────────────────
+  // An attachment-fed action (image/doc/folder → act in a UI) is a
+  // deterministic shape the shared rules table compiles. Consult it BEFORE
+  // any needs_plan escalation — the coverage gate's static map doesn't know
+  // materialization shapes (observed: "[File: shot.png] add songs to
+  // Spotify" escalated no_skill_coverage → planning-lane detour that read
+  // the user's live Chrome with keyboard chords). Emits land as _skillPlan.
+  if (!state._skillPlan?.length && !state._deterministicPlan?.length) {
+    try {
+      const { computePlanFacts, applyEmitRules } = require('../../../shared/plan-rules.cjs');
+      const _f = computePlanFacts({ message: _gatherMsg, routeDecision: state._taskClassification || null });
+      const _emit = applyEmitRules(_f);
+      if (_emit?.steps?.length) {
+        logger.info(`[Node:GatherPlanContext] plan-rule ${_emit.ruleId} → ${_emit.steps.length} step(s) — coverage found, skipping needs_plan`);
+        return { ...state, _skillPlan: _emit.steps, planGatheringComplete: true };
+      }
+    } catch (_ruleErr) {
+      logger.info(`[Node:GatherPlanContext] plan-rules emit skipped — ${_ruleErr.message}`);
+    }
+  }
+
   if (isLocalMultiEntityTask(_gatherMsg) || isLocalMultiEntityTask(state.originalMessage || '')) {
     logger.info(`[Node:GatherPlanContext] Local multi-entity shape → needs_plan escalation (no grill): "${_gatherMsg.slice(0, 80)}"`);
     return {

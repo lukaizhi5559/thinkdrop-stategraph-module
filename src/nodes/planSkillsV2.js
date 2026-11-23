@@ -932,6 +932,11 @@ function _argsForRepairedSkill(skill, step, ctx) {
     case 'form.fill.agent': return { task: desc || prev.task };
     case 'turn.loop.agent': return { goal: desc || prev.goal, mode: prev.mode || 'act' };
     case 'browser.act':     return { action: 'getPageText' };
+    // Dormant drivers must never be emitted — including as repair targets.
+    // Screen-stack arg shapes; the lockdown merge treats them as mergeable.
+    case 'screen.task.agent': return { prompt: desc || prev.prompt || prev.goal || prev.task };
+    case 'screen.act.agent':  return { goal: 'copy the visible page text',
+                                      steps: [{ action: 'copy_page', why: 'page-read' }] };
     case 'url.first.agent': return {
       url: prev.url || ctx.homeUrl || undefined,
       task: desc || prev.task,
@@ -942,7 +947,7 @@ function _argsForRepairedSkill(skill, step, ctx) {
     // Browser-off substitutes: nav repairs land here as literal-argv opens;
     // read/action repairs land as the OS-lane scan.
     case 'shell.run':       return { cmd: 'open', argv: [prev.url || ctx.urlHint || ctx.homeUrl].filter(Boolean) };
-    case 'app.agent':       return { action: 'scan_page', preferOs: true, appName: prev.appName };
+    case 'app.agent':       return { action: 'scan_page', extOnly: true, appName: prev.appName };
     default:                return prev;
   }
 }
@@ -1400,10 +1405,12 @@ function _sanitizeSkillPlan(skillPlan, state, opts = {}) {
         if (readsPage) continue;
         _guardedPlan.splice(i + 1, 0, {
           skill: 'app.agent',
-          args: { action: 'scan_page', preferOs: true },
+          // extOnly — never the OS clipboard-scrape (it types chords into
+          // the user's live browser). Ext lane empty → step fails soft.
+          args: { action: 'scan_page', extOnly: true },
           description: 'Read the opened page to verify what loaded',
         });
-        _log.info('[Node:PlanSkillsV2] _sanitizeSkillPlan: appended app.agent scan_page after shell.run open (browser-off verify)');
+        _log.info('[Node:PlanSkillsV2] _sanitizeSkillPlan: appended app.agent scan_page (extOnly) after shell.run open (browser-off verify)');
         i++;
       }
     }
@@ -2011,7 +2018,12 @@ function _buildSystemPrompt(userMessage, state) {
   // see image content). The classifier is the single source of truth — it
   // understands context like folder names ("screenshots-for-...") and phrasing
   // variants ("analysis this files") that regex cannot reliably match.
-  const _needsImage = _tc?.isImageAnalysis === true;
+  const _needsImage = _tc?.isImageAnalysis === true
+    // Attachment-fed tasks need the appendix too — an image feeding an action
+    // ("add the songs in this screenshot to Spotify") isn't isImageAnalysis,
+    // but the plan still must materialize the image before the UI step.
+    || getAttachedFilePaths(userMessage || '').some(f =>
+      /\.(png|jpe?g|gif|webp|bmp|tiff?|heic)$/i.test(f.resolved || f.original || ''));
 
   const _isMacOS = process.platform === 'darwin';
 
@@ -4175,8 +4187,8 @@ EXAMPLE: [ { "skill": "web.agent", "args": { "action": "search", "query": "A rev
         }
         if (mandate?.route === 'app') {
           return {
-            skill: 'app.agent',
-            args: { action: 'run_agent', appName: targetService, task: step.description || userMessage },
+            skill: 'screen.task.agent',
+            args: { prompt: `In ${targetService}: ${step.description || userMessage}`, timeoutMs: 180000 },
             description: step.description || `Execute via ${targetService}`,
           };
         }

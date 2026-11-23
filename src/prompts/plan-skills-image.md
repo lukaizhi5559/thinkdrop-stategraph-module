@@ -101,3 +101,18 @@ Replace `<name>` with the folder name from the user's message.
 | "what's on my screen" / "read the screen" | `app.agent { action:'read_screen' }` (live screen) |
 | "analyze this screenshot" (with `[File: *.png]` tag) | `image.analyze` (file on disk) |
 | "analyze this screenshot" (no file tag, referring to live screen) | `app.agent { action:'read_screen' }` (live screen) |
+
+## CRITICAL — image as INPUT to an action task (extract → act)
+
+When an attached/mentioned image carries data the ACTION needs ("add the songs in this screenshot to my playlist", "buy the items in this photo", "reply to the message in this image"), the image is NOT the goal — it's the input. The plan MUST materialize it first:
+
+```json
+[
+  { "skill": "image.analyze", "args": { "filePath": "<attached image path>", "query": "Extract the content needed to complete this task: <the user's ask>" }, "description": "Extract data from the screenshot" },
+  { "skill": "screen.task.agent", "args": { "prompt": "<verbatim action goal> — use this extracted data:\n{{prev_stdout}}" }, "description": "Drive the UI with the extracted data" },
+  { "skill": "synthesize", "args": { "prompt": "Confirm what was done." }, "description": "Confirm the result" }
+]
+```
+
+- `screen.task.agent` is a pure-vision UI driver — it CANNOT open files. Never put a `[File: ...]` tag or bare file path inside its `prompt` — the file text reaches it via `{{prev_stdout}}` only.
+- Same pattern for `[File: *.pdf/docx/txt]` inputs: materialize with `doc.read`/`fs.read` instead of `image.analyze`.

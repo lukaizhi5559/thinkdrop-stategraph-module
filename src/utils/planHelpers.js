@@ -1005,11 +1005,13 @@ function _deepLinkableSurface(desc, targetService) {
 
 // Browser-off legal substitutes — when the driving lane is disabled, the
 // buckets collapse to the skills that actually dispatch: navigation →
-// shell.run open, page reads/interaction → app.agent (scan_page/OS lane).
-// Emitting a disabled skill under browser-off gets repaired to these.
+// shell.run open, reads/interaction → the screen stack. NEVER a dormant
+// driver (app.agent/browser.act) — repairs that emit one just get blocked
+// downstream (observed: browser.act getPageText dispatched →
+// browser_automation_disabled).
 const _OFF_NAV_PICKS = ['shell.run'];
-const _OFF_ACTION_PICKS = ['app.agent'];
-const _OFF_READ_PICKS = ['app.agent'];
+const _OFF_ACTION_PICKS = ['screen.task.agent'];
+const _OFF_READ_PICKS = ['screen.act.agent'];
 
 function stepCandidates(step, ctx = {}) {
   const skill = step?.skill;

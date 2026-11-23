@@ -865,17 +865,14 @@ async function _thinPostFailureHandlerImpl(state) {
     const patchedPlan = [...skillPlan];
     patchedPlan[skillCursor] = {
       ...patchedPlan[skillCursor],
-      skill: 'app.agent',
+      skill: 'screen.task.agent',
       args: {
-        action: 'run_app_flow',
-        appName: _appForExt,
-        goal: `${_editGoal} — the structured file editor could not express this edit; perform it inside ${_appForExt} on the open document${_editPath ? ` (${_editPath})` : ''}.`,
-        resolvedFilePath: _editPath,
+        prompt: `${_editGoal} — perform this edit inside ${_appForExt} on the open document${_editPath ? ` (${_editPath})` : ''}.`,
         timeoutMs: 300000,
       },
       description: failedStep.description || `Edit ${path.basename(_editPath || 'file')} in ${_appForExt}`,
     };
-    logger.info(`[ExecuteCommand:ThinRecovery] EDIT_ESCALATE: edit.agent step ${skillCursor + 1} unexpressible (${String(failedStep.error || '').slice(0, 80)}) — escalating to app.agent/${_appForExt}`);
+    logger.info(`[ExecuteCommand:ThinRecovery] EDIT_ESCALATE: edit.agent step ${skillCursor + 1} unexpressible (${String(failedStep.error || '').slice(0, 80)}) — escalating to screen.task.agent/${_appForExt}`);
     return {
       ...state,
       recoveryAction: 'auto_patch',
@@ -7979,9 +7976,10 @@ Please try again or search with different terms.`;
   // ─────────────────────────────────────────────────────────────────────────────
 
   try {
-    // For cli.agent / browser.agent / app.agent / task.agent: inject _progressCallbackUrl so the agent can POST
+    // For cli.agent / browser.agent / app.agent / task.agent / screen agents: inject _progressCallbackUrl so the agent can POST
     // real-time turn updates back to the Electron overlay server → renderer (AutomationProgress).
-    const _isAgentSkill = skill === 'cli.agent' || skill === 'browser.agent' || skill === 'app.agent' || skill === 'task.agent';
+    const _isAgentSkill = skill === 'cli.agent' || skill === 'browser.agent' || skill === 'app.agent' || skill === 'task.agent'
+      || skill === 'screen.task.agent' || skill === 'screen.act.agent';
     // Guard: planSkills LLM sometimes emits browser.agent/cli.agent steps without an
     // explicit `action` field.  The agent's switch statement hits the default case and
     // returns { ok: false, error: "Unknown action: \"undefined\"" }, triggering an

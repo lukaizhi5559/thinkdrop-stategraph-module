@@ -215,19 +215,15 @@ module.exports = async function fastLanePlan(state) {
     : _searchUrl
       ? [
           { skill: 'shell.run', args: { cmd: 'open', argv: [_searchUrl] }, description: `Open ${_searchUrl.slice(0, 70)}` },
-          { skill: 'app.agent', args: { action: 'scan_page', preferOs: true, maxWaitMs: 20000, timeoutMs: 30000 }, description: 'Read the loaded page' },
+          { skill: 'screen.act.agent', args: { goal: 'copy the visible page text', steps: [{ action: 'copy_page', why: 'read the loaded page' }] }, description: 'Read the loaded page' },
           synthStep,
         ]
       : _svc
       ? [
           {
-            skill: 'app.agent',
+            skill: 'screen.task.agent',
             args: {
-              action: 'nav_task',
-              service: _svc,
-              task: _searchQuery,
-              escalate: false,
-              browseFallback: true,
+              prompt: `On ${_svc}: ${_searchQuery}`,
               timeoutMs: 120000,
             },
             description: `${_svc}: ${_searchQuery.slice(0, 80)}`,

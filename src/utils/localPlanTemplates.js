@@ -388,7 +388,7 @@ const TEMPLATES = [
       }
       const home = _serviceHomeUrl(a.app);
       if (home) {
-        return [{ skill: 'app.agent', args: { action: 'navigate_url', url: home, timeoutMs: 15000 }, description: `Open ${home}` }];
+        return [{ skill: 'shell.run', args: { cmd: 'open', argv: [home] }, description: `Open ${home}` }];
       }
       return [{ skill: 'shell.run', args: { cmd: 'bash', argv: ['-c', `open -a ${_q(a.app)}`] }, description: `${a.op} ${a.app}` }];
     },
@@ -424,13 +424,13 @@ const TEMPLATES = [
       const site = String(a.site).trim();
       const home = _serviceHomeUrl(site);
       if (home) {
-        return [{ skill: 'app.agent', args: { action: 'navigate_url', url: home, timeoutMs: 15000 }, description: `Open ${home}` }];
+        return [{ skill: 'shell.run', args: { cmd: 'open', argv: [home] }, description: `Open ${home}` }];
       }
       // Discovery tier — the plan shape is fixed; web.agent resolves the site's
       // canonical URL at execution ("goto cathay pacific" needs no table entry).
       return [
         { skill: 'web.agent', args: { action: 'search_and_navigate', query: site, preferDomain: site }, description: `Resolve ${site}` },
-        { skill: 'app.agent', args: { action: 'navigate_url', url: '{{bestUrl}}', timeoutMs: 15000 }, description: 'Open resolved site' },
+        { skill: 'shell.run', args: { cmd: 'open', argv: ['{{bestUrl}}'] }, description: 'Open resolved site' },
       ];
     },
   },
@@ -582,7 +582,7 @@ const TEMPLATES = [
       const _target = String(tc?.activeDocTarget || '');
       const _read = /^https?:\/\//i.test(_target) && !_deictic
         ? { skill: 'app.agent', args: { action: 'read_url', url: _target, cleanup: 'deselect', httpFirst: true, crawlFallback: true }, description: `Read ${_target.slice(0, 70)}` }
-        : { skill: 'app.agent', args: { action: 'scan_page', maxWaitMs: 20000, timeoutMs: 30000 }, description: 'Read the open browser page' };
+        : { skill: 'screen.act.agent', args: { goal: 'copy the visible page text', steps: [{ action: 'copy_page', why: 'read the open page' }] }, description: 'Read the open browser page' };
       return [
         _read,
         { skill: 'synthesize', stepType: 'verify', args: { prompt: `Answer the user's question using the fetched page content. User asked: "${String(m).slice(0, 300)}"` }, description: 'Answer from page content' },
@@ -597,7 +597,7 @@ const TEMPLATES = [
       if (/\b(scroll|click|type|press|drag|select|submit|navigate|go\s+back|fill|add|delete|buy|check\s*out|zoom|expand|collapse|hover)\b/i.test(String(m || ''))) return 'action-goal, not a page print';
       return tc?.activeDocRef === 'url' ? null : 'no active url doc';
     },
-    build: () => [{ skill: 'app.agent', args: { action: 'print_page', timeoutMs: 15000 }, description: 'Print the open page' }],
+    build: () => [{ skill: 'screen.task.agent', args: { prompt: 'Print the currently visible page (Cmd+P). If a save/print dialog appears, confirm the default action.', timeoutMs: 60000 }, description: 'Print the open page' }],
   },
   {
     // "goto <site> and look up/search <query>" — navigate the real browser to
@@ -687,30 +687,27 @@ const TEMPLATES = [
       const url = raw && !SITE_SEARCH_URLS[raw.toLowerCase()]
         ? (/^https?:\/\//i.test(raw) ? raw : `https://${raw}`)
         : SITE_SEARCH_URLS[siteKey](String(a.query || '').trim() || _extractNavQuery(m));
-      const _scanArgs = { action: 'scan_page', maxWaitMs: 20000, timeoutMs: 30000 };
       // Bound-search coercion stamped a session → navigate THE BOUND TAB to its
       // own search results (not a fresh tab) so follow-ups like "click the
       // first result" act on the same SERP the user just watched appear. That
-      // lane must drive the bound tab through its ext session — the session
-      // binding is what makes the follow-up addressable.
+      // lane drives the bound tab through its ext session — the session
+      // binding is what makes the follow-up addressable. extOnly — the OS
+      // clipboard lane types chords into the user's live browser.
       const _bSid = String(tc?._boundSearchSessionId || '').trim() || undefined;
       if (_bSid) {
-        _scanArgs.sessionId = _bSid;
         return [
-          { skill: 'app.agent', args: { action: 'navigate_url', url, sessionId: _bSid, timeoutMs: 15000 }, description: `Open ${url.slice(0, 70)}` },
-          { skill: 'app.agent', args: _scanArgs, description: 'Read the loaded page' },
+          { skill: 'browser.act', args: { action: 'navigate', url, sessionId: _bSid, timeoutMs: 15000 }, description: `Open ${url.slice(0, 70)}` },
+          { skill: 'app.agent', args: { action: 'scan_page', sessionId: _bSid, extOnly: true, maxWaitMs: 20000, timeoutMs: 30000 }, description: 'Read the loaded page' },
           { skill: 'synthesize', stepType: 'verify', args: { prompt: `Answer the user's request using the scanned page content. User asked: "${String(m).slice(0, 300)}"` }, description: 'Answer from page content' },
         ];
       }
       // Default lane — deterministic OS `open` of the site-search URL (never
-      // the extension/playwright stack; same shape url_open already ships),
-      // then an OS-path scan of the page that just loaded. preferOs keeps
-      // scan_page from rebinding to a stale ext session and reading the wrong
-      // tab — the just-opened tab isn't session-bound by construction.
-      _scanArgs.preferOs = true;
+      // the extension stack), then a capture-lane read of the page that just
+      // loaded. screen.act copy_page reads the frontmost window — exactly the
+      // just-opened tab — and never types chords into the user's browser.
       return [
         { skill: 'shell.run', args: { cmd: 'open', argv: [url] }, description: `Open ${url.slice(0, 70)}` },
-        { skill: 'app.agent', args: _scanArgs, description: 'Read the loaded page' },
+        { skill: 'screen.act.agent', args: { goal: 'copy the visible page text', steps: [{ action: 'copy_page', why: 'read the loaded page' }] }, description: 'Read the loaded page' },
         { skill: 'synthesize', stepType: 'verify', args: { prompt: `Answer the user's request using the scanned page content. User asked: "${String(m).slice(0, 300)}"` }, description: 'Answer from page content' },
       ];
     },
@@ -736,7 +733,7 @@ const TEMPLATES = [
     n: 21, id: 'screen_read', lowRisk: true,
     describe: 'read or describe what is currently on the user\'s screen — real browser page scan when a browser is frontmost, OCR otherwise ("what\'s on my screen", "what am I looking at", "read my screen", "scan the screen") — args: {}. NOT for "scan this page"/"the page" — that is page_scan.',
     validate: () => null,
-    build: () => [{ skill: 'app.agent', args: { action: 'read_screen', timeoutMs: 30000 }, description: 'Read the screen' }],
+    build: () => [{ skill: 'screen.act.agent', args: { goal: 'copy the visible page text', steps: [{ action: 'copy_page', why: 'read the screen' }] }, description: 'Read the screen' }],
   },
   {
     // Read-only task on a named external service — "goto gmail and search for
@@ -782,7 +779,7 @@ const TEMPLATES = [
       // timeoutMs covers the internal escalation worst case (full browser.agent
       // run ~2min) — the fast lane itself finishes well under 15s.
       return [
-        { skill: 'app.agent', args: { action: 'nav_task', service: name, task: m, timeoutMs: 180000 }, description: `${name}: ${String(m).slice(0, 60)}` },
+        { skill: 'screen.task.agent', args: { prompt: `On ${name}: ${String(m).slice(0, 300)}`, timeoutMs: 180000 }, description: `${name}: ${String(m).slice(0, 60)}` },
         { skill: 'synthesize', stepType: 'verify', args: { prompt: `Answer the user's request using the scanned page content. User asked: "${String(m).slice(0, 300)}"` }, description: 'Answer from page content' },
       ];
     },
@@ -795,7 +792,7 @@ const TEMPLATES = [
     n: 23, id: 'tab_close', lowRisk: true,
     describe: 'close the current browser tab or app tab ("close this tab", "close the tab", "close current tab") — args: {}. NOT for closing/quitting a whole window or app ("close chrome", "quit slack" → app_control).',
     validate: (a, m) => /\bclose\s+(?:this\s+|the\s+|current\s+|that\s+)?(?:browser\s+)?tabs?\b/i.test(String(m || '')) ? null : 'no close-tab phrase',
-    build: () => [{ skill: 'app.agent', args: { action: 'execute_shortcut', appName: 'browser', shortcutOverride: 'Cmd+W' }, description: 'Close the current tab' }],
+    build: () => [{ skill: 'shell.run', args: { cmd: 'osascript', argv: ['-e', 'tell application "System Events" to keystroke "w" using command down'], timeoutMs: 5000 }, description: 'Close the current tab' }],
   },
   {
     // Bare history nav is a single deterministic action on the tab the user
@@ -859,10 +856,8 @@ const TEMPLATES = [
         : /\b(?:chat|message|dm|compose)\b/i.test(msg) ? 'focus_input'
         : null;
       const steps = [];
-      if (focusAction) {
-        steps.push({ skill: 'app.agent', args: { action: 'execute_shortcut', appName, shortcutAction: focusAction }, description: `Focus ${appName} ${focusAction === 'focus_ai' ? 'AI input' : 'input'}` });
-      }
-      steps.push({ skill: 'app.agent', args: { action: 'type_text', appName, text: String(a.text) + (_submit ? '{ENTER}' : '') }, description: `Type "${String(a.text).slice(0, 40)}" in ${appName}` });
+      const _focusHint = focusAction === 'focus_ai' ? 'its AI-assistant input' : focusAction === 'focus_input' ? 'its message/chat input' : 'the main input field';
+      steps.push({ skill: 'screen.task.agent', args: { prompt: `In ${appName}: focus ${_focusHint} and type exactly "${String(a.text).slice(0, 200)}"${_submit ? ', then press Enter to send' : ' — leave it unsubmitted'}.`, timeoutMs: 120000 }, description: `Type "${String(a.text).slice(0, 40)}" in ${appName}` });
       steps.push({ skill: 'synthesize', args: { prompt: `Report that "${String(a.text).slice(0, 80)}" was typed into ${appName}${_submit ? ' and sent' : ' and left unsubmitted'} — report only what happened, never claim inability.` }, description: 'Report' });
       return steps;
     },
@@ -931,9 +926,12 @@ const TEMPLATES = [
       // Resolved URL target with no live deixis → read that page; "this/the
       // message" on screen → scan the frontmost page. preferOs — the draft
       // referent is the visible tab, never an inferred ext session.
+      // Resolved URL → HTTP read; "this/the message" on screen → capture-lane
+      // copy_page of the frontmost window (never the OS clipboard lane — it
+      // types chords into the user's live browser).
       const read = /^https?:\/\//i.test(target) && !LIVE_PAGE_REF_RE.test(m) && !SCREEN_OBSERVATION_RE.test(m)
         ? { skill: 'app.agent', args: { action: 'read_url', url: target, cleanup: 'deselect', httpFirst: true, crawlFallback: true }, description: `Read ${target.slice(0, 70)}` }
-        : { skill: 'app.agent', args: { action: 'scan_page', preferOs: true, maxWaitMs: 20000, timeoutMs: 30000 }, description: 'Read the open page' };
+        : { skill: 'screen.act.agent', args: { goal: 'copy the visible page text', steps: [{ action: 'copy_page', why: 'read the open page' }] }, description: 'Read the open page' };
       return [
         read,
         { skill: 'synthesize', stepType: 'verify', args: {

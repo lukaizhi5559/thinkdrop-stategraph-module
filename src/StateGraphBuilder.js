@@ -11,6 +11,7 @@
 const StateGraph = require('./core/StateGraph');
 const MockMCPAdapter = require('./adapters/MockMCPAdapter');
 const decomposePromptNode = require('./nodes/decomposePromptV2');
+const enhancePromptNode = require('./nodes/enhancePrompt');
 const parseIntentNode = require('./nodes/parseIntentV2');
 const answerNode = require('./nodes/answer');
 const retrieveMemoryNode = require('./nodes/retrieveMemory');
@@ -209,6 +210,7 @@ class StateGraphBuilder {
     
     // Full nodes with intent-based routing
     const nodes = {
+      enhancePrompt: (state) => enhancePromptNode({ ...state, logger, llmBackend }),
       decomposePrompt: (state) => decomposePromptNode({ ...state, logger, llmBackend }),
       resolveReferences: (state) => resolveReferencesNode({ ...state, logger, mcpAdapter, llmBackend }),
       clarify: (state) => clarifyNode({ ...state, logger, mcpAdapter, llmBackend }),
@@ -276,7 +278,12 @@ class StateGraphBuilder {
       // clarify is the pre-routing resolution gate: needs_clarification → ask
       // the user (grill batch) + re-classify once; resolved/declined_ack pass.
       resolveReferences: 'clarify',
-      clarify: 'decomposePrompt',
+      clarify: 'enhancePrompt',
+      // enhancePrompt rewrites the terse message into a canonical task spec
+      // (state.enhancedMessage) BEFORE any downstream node parses it —
+      // decompose/classify/planSkills/act all read the same enhanced text
+      // instead of each re-interpreting the ambiguous original.
+      enhancePrompt: 'decomposePrompt',
       decomposePrompt: 'parseIntent',
       parseIntent: (state) => {
         // declined_ack — user refused a card/offer. The decompose guard emitted
