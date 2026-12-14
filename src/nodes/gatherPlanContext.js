@@ -31,6 +31,7 @@ const { formatHistoryTurns } = require('../utils/formatHistoryTurns');
 const { parseLlmJson } = require('../utils/parseLlmJson');
 const { makeAskDecision, boundedDecision } = require('../utils/askDecision');
 const { isLocalMultiEntityTask, extractContextRefs } = require('../utils/contextRefs.cjs');
+const { _liveSurface, _PAGE_IDENTITY_Q_RE, _TAB_CHOICE_Q_RE, dropUnanswerableQuestions } = require('../utils/liveSurface');
 
 const MAX_ROUNDS = 3;
 const MAX_AUTH_ROUNDS = 10; // auth sign-ins don't count against Q&A budget
@@ -52,59 +53,8 @@ const GRILL_MODE = process.env.THINKDROP_GRILL_MODE !== '0';
 // surface into every readiness/question prompt so page/file/screen identity
 // is KNOWN, and let the caller hard-drop page-identity questions the LLM
 // emits anyway.
-function _liveSurface(state) {
-  const tc = state?._taskClassification || {};
-  const docRef = tc.activeDocRef || state?.activeDocRef || null;
-  const docTarget = tc.activeDocTarget || null;
-  const hint = state?._extSessionHint || null;
-  const _allBound = (Array.isArray(state?._extSessions) ? state._extSessions : [])
-    .filter(s => s && s.url && !/^about:|^chrome/.test(s.url));
-  const extTab = _allBound.slice()
-    .sort((a, b) => (b.lastSeen || 0) - (a.lastSeen || 0))[0] || null;
-  const screen = state?._priorScreenContext || null;
-  const browserUrl = state?.activeBrowserUrl || null;
-
-  const lines = [];
-  const pageUrl = docTarget || hint?.url || extTab?.url || browserUrl || screen?.url || null;
-  const pageTitle = hint?.title || extTab?.title || screen?.windowTitle || null;
-  if (docRef === 'url' || hint || extTab || pageUrl) {
-    lines.push(`- Active page: ${pageTitle ? `"${pageTitle}" — ` : ''}${pageUrl || '(current browser tab)'} [browser tab — 'this page' / 'the page' / 'this tab' / 'on this page' refer to it]`);
-  }
-  if (docRef === 'file' && docTarget) {
-    lines.push(`- Active file: ${docTarget} ['this file' / 'this doc' refer to it]`);
-  }
-  if (screen?.appName) {
-    lines.push(`- Frontmost app: ${screen.appName}${screen.windowTitle ? ` — "${screen.windowTitle}"` : ''} ['on screen' / 'what I'm looking at' refer to it — screen_intelligence/OCR reads it]`);
-  }
-  // All bound sessions — "is X already open in another tab?" is answerable
-  // from this list (yes: reuse the bound session; no: the automation opens
-  // its own). Never a user question — deterministic session binding decides.
-  if (_allBound.length) {
-    const _tabs = _allBound.slice(0, 6)
-      .map(s => { try { return `${new URL(s.url).hostname.replace(/^www\./, '')}${s.sessionId ? ` (${s.sessionId})` : ''}`; } catch (_) { return null; } })
-      .filter(Boolean).join(', ');
-    if (_tabs) lines.push(`- Bound tabs already open: ${_tabs} ['already open' / 'in another tab' — reuse the matching bound session; NEVER ask navigate-or-already-open]`);
-  }
-  const resolved = !!(docRef === 'url' || docRef === 'file' || hint || extTab || pageUrl);
-  return {
-    resolved,
-    docRef,
-    block: lines.length
-      ? `\n\nACTIVE SURFACE (already resolved — deictic referents like "this page", "on this screen", "here" point at it; NEVER ask which page/site/tab/URL/file):\n${lines.join('\n')}`
-      : '',
-  };
-}
-
-// Page/site/tab/URL/file-identity questions — a live-resolved surface makes
-// these unanswerable-by-design (the referent IS the active surface). Used to
-// _drop them from grill batches even when the LLM ignores the prompt rule.
-const _PAGE_IDENTITY_Q_RE = /\b(?:which|what)\b[^?]{0,50}\b(?:page|site|website|web ?page|url|link|tab|article|screen|document|file|form)\b|\b(?:url|link|page name|file name|file path)\b[^?]{0,30}\b(?:of|for|to|from|should)\b|\bprovide\b[^?]{0,20}\b(?:url|link|path)\b/i;
-
-// Tab-placement questions ("open it in the current tab or a new tab?") are
-// always droppable — session binding answers deterministically: a bound/live
-// session owns the tab; otherwise the automation session opens its own. The
-// user can never supply information the system doesn't already have.
-const _TAB_CHOICE_Q_RE = /\b(?:current|existing|same|another|other)\s+(?:browser\s+)?tab\b|\bnew\s+tab\b|\bnew\s+(?:browser\s+)?window\b|\bwhich\s+tab\b|\bseparate\s+(?:tab|window)\b|\bsame\s+window\b|\balready\s+open\b|\bopen\s+(?:it\s+)?in\s+(?:a\s+)?(?:new|another|different)\s+(?:tab|window)\b|\bnavigate\s+to\b[^?]{0,60}\bor\s+is\s+it\b/i;
+// Contract lives in ../utils/liveSurface.js — shared with resolveAgent,
+// clarify, preflightAgents, and the ask-boundary wrapper.
 
 // ── Deterministic bypass gate ────────────────────────────────────────────────
 // Returns true when the task is fully specified and clarification cannot add
@@ -1475,28 +1425,7 @@ async function _runGrillLoop(state, logger) {
     // page/tab/file (observed: "sum up the comments on this page" → "Which
     // page are we summarizing comments from?" while the YouTube URL sat in
     // activeDocTarget). Mark them _drop even if the LLM ignored the rule.
-    const _surfaceNow = _liveSurface(state);
-    // A named service with a canonical start URL also makes page-identity
-    // questions unanswerable-by-design — "which ChatGPT domain?" is settled by
-    // the service registry (chatgpt → chatgpt.com), not by asking the user.
-    let _svcHasHome = false;
-    try {
-      const { _serviceHomeUrl } = require('../utils/localPlanTemplates');
-      _svcHasHome = !!(state._taskClassification?.targetService
-        && _serviceHomeUrl(state._taskClassification.targetService));
-    } catch (_) {}
-    const _identityResolved = _surfaceNow.resolved || _svcHasHome;
-    for (const q of questions) {
-      if (!q || q._drop) continue;
-      if (_identityResolved && _PAGE_IDENTITY_Q_RE.test(q.text || '')) {
-        q._drop = true;
-        logger.info(`[Node:GatherPlanContext:Grill] Dropping page-identity question "${q.id}" — surface already resolved ("${String(q.text || '').slice(0, 60)}")`);
-      }
-      if (!q._drop && _TAB_CHOICE_Q_RE.test(q.text || '')) {
-        q._drop = true;
-        logger.info(`[Node:GatherPlanContext:Grill] Dropping tab-choice question "${q.id}" — session binding decides deterministically ("${String(q.text || '').slice(0, 60)}")`);
-      }
-    }
+    dropUnanswerableQuestions(questions, state, logger, '[Node:GatherPlanContext:Grill]');
 
     // Drop questions suppressed above (e.g. serviceChoice under a pin).
     for (let i = questions.length - 1; i >= 0; i--) {

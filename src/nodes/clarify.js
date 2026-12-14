@@ -30,6 +30,7 @@
 const { classifyTask, deriveResolution } = require('../utils/classifyTask');
 const { makeAskDecision: _makeAskDecision } = require('../utils/askDecision');
 const { parseLlmJson } = require('../utils/parseLlmJson');
+const { liveSurface, dropUnanswerableQuestions } = require('../utils/liveSurface');
 
 const CLARIFY_SYSTEM_PROMPT = `You are a clarification engine for a desktop assistant.
 
@@ -56,6 +57,7 @@ Rules:
 - If an ATTACHED CARD or a prior assistant offer exists, the user is most likely replying to it — offer that interpretation as the primary option.
 - For a bare reply ("yes", "sure", "ok"), ask what they want done — include the most plausible interpretations from context as options.
 - Never ask about anything already stated in the message.
+- Never ask which page/site/tab/URL/file the user means — if an ACTIVE SURFACE block is present, deictic referents ("this page", "on this screen") already point at it.
 - "choice"/"confirm" questions MUST have options or freeText:true.
 - Max 3 questions.`;
 
@@ -75,8 +77,14 @@ async function _generateClarifyQuestions(state, logger) {
     .map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String((m.role === 'user' && m.requestText) || m.content || '').slice(0, 150)}`)
     .join('\n');
 
+  // Resolved-surface block — a needs_clarification turn can still carry a
+  // resolved deictic referent (e.g. a live-page read that fell through the
+  // resolution contract). The prompt must see it so "which page?" is never
+  // generated for a page the system already knows.
+  const surfaceBlock = liveSurface(state).block;
+
   const prompt = `USER MESSAGE: "${message || resolvedMessage || ''}"
-${cardText ? `ATTACHED CARD (on screen when the user replied): "${String(cardText).slice(0, 300)}"\n` : ''}${recentCtx ? `RECENT CONVERSATION:\n${recentCtx}\n` : ''}CLASSIFIER FLAGS: taskType=${tc?.taskType || '?'} isThoughtReply=${!!tc?.isThoughtReply} needsClarification=${!!tc?.needsClarification}
+${cardText ? `ATTACHED CARD (on screen when the user replied): "${String(cardText).slice(0, 300)}"\n` : ''}${recentCtx ? `RECENT CONVERSATION:\n${recentCtx}\n` : ''}CLASSIFIER FLAGS: taskType=${tc?.taskType || '?'} isThoughtReply=${!!tc?.isThoughtReply} needsClarification=${!!tc?.needsClarification}${surfaceBlock}
 
 Generate clarifying questions.`;
 
@@ -90,7 +98,7 @@ Generate clarifying questions.`;
     if (!parsed || parsed.complete === true || !Array.isArray(parsed.questions)) return [];
 
     // Normalize: ids + unanswerable-question coercion (same rules as the grill loop).
-    return parsed.questions.slice(0, 3).map((q, i) => {
+    const questions = parsed.questions.slice(0, 3).map((q, i) => {
       const question = { ...q, id: q.id || `q${i + 1}` };
       const hasOptions = Array.isArray(question.options) && question.options.length > 0;
       if (question.type === 'text') {
@@ -103,6 +111,11 @@ Generate clarifying questions.`;
       }
       return question;
     });
+    // Page-identity / tab-choice questions are unanswerable-by-design when the
+    // referent is already resolved — drop them even if the LLM ignored the
+    // prompt rule. If every question drops, the batch resolves to no_questions.
+    dropUnanswerableQuestions(questions, state, logger, '[Node:Clarify]');
+    return questions.filter(q => !q._drop);
   } catch (e) {
     logger.warn(`[Node:Clarify] question generation failed: ${e.message}`);
     return [];

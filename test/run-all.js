@@ -66,6 +66,9 @@ const TESTS = [
   'unit.test.js',
   'page-nav-scan.test.js',
   'classify-injected-blocks.test.js',
+  'scenario-corpus.test.js',
+  'gather-live-surface.test.js',
+  'ask-boundary.test.js',
 ];
 
 let pass = 0, fail = 0;

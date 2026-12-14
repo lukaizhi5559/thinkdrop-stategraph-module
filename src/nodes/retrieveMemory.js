@@ -87,7 +87,12 @@ function formatTimestamp(isoTimestamp) {
  * does the heavy lifting instead of semantic similarity.
  */
 function buildSearchQuery(message, resolvedMessage) {
-  const q = (resolvedMessage || message || '').toLowerCase().trim();
+  // Attachment chips + file paths are payload, not query vocabulary — the
+  // BM25 ranking once embedded a raw [File: …png] path + window titles
+  // (observed: screenshot-compare prompt → retrieval polluted by temp path).
+  const { instructionText, stripFilePaths } = require('../../../shared/instruction-text.cjs');
+  const src = stripFilePaths(instructionText(resolvedMessage || message || '')) || (resolvedMessage || message || '');
+  const q = src.toLowerCase().trim();
 
   // Strip pure temporal/elliptical prefixes that add no semantic value
   const stripped = q
@@ -102,7 +107,7 @@ function buildSearchQuery(message, resolvedMessage) {
     return 'apps websites activity screen';
   }
 
-  return resolvedMessage || message;
+  return src;
 }
 
 /**
@@ -381,6 +386,8 @@ function _profileKeysForAttribute(attribute) {
 module.exports = retrieveMemory;
 module.exports.CONV_RECALL_QUERY_RE = CONV_RECALL_QUERY_RE;
 module.exports._llmDateFallback = _llmDateFallback;
+module.exports._buildSearchQuery = buildSearchQuery;
+module.exports._buildEpisodicSearchQuery = buildEpisodicSearchQuery;
 
 async function retrieveMemory(state) {
   const { mcpAdapter, message, resolvedMessage, context, intent } = state;

@@ -1,0 +1,492 @@
+{
+ "version": 1,
+ "about": "End-to-end scenario corpus — each case replays a REAL function in the data pipeline (instruction channel → destination derivation → entity extraction → emit → gates). source:production-incident = a real logged failure; boundary = deliberate near-miss. Layers: instruction, dest, originalAsk, entities, formGoal, emit, logGate, searchQuery, pathStrip.",
+ "cases": [
+  {
+   "id": "pi-form-vscode-dest",
+   "source": "production-incident",
+   "layer": "dest",
+   "about": "Resume body injected via '— use extracted data:' tail carried 'vscode' in the skills list → _destSetup picked VS Code → 'opening Code' + focus war vs the Chrome form tab.",
+   "goal": "I need you to fill out this form application on this page base upon my resume — use this extracted data:\n[41] tools & automation: playwright, jenkins, docker, xcode, vscode, datagrip, insomnia",
+   "expect": {
+    "destNull": true
+   }
+  },
+  {
+   "id": "pi-form-original-ask",
+   "source": "production-incident",
+   "layer": "originalAsk",
+   "about": "_originalAsk missed the '— use extracted data:' tail → tutorial query carried file path + resume body → YouTube hijack.",
+   "goal": "In the form application page, locate the file element corresponding to /Users/lukaizhi/Desktop/家庭/wode-dongxi/resume/resume-agentic.docx, and populate all required fields using information contained within resume file. — use extracted data: [0] profile [1] lead engineer with xcode, vscode",
+   "expect": {
+    "contains": [
+     "populate all required fields"
+    ],
+    "notContains": [
+     "vscode",
+     "extracted data"
+    ]
+   }
+  },
+  {
+   "id": "pi-path-entity",
+   "source": "production-incident",
+   "layer": "entities",
+   "about": "The file path became an entity → a derived 'type' step typed the path into the First Name field.",
+   "goal": "type /Users/lukaizhi/Desktop/家庭/wode-dongxi/resume/resume-agentic.docx into the file field",
+   "expect": {
+    "notContains": [
+     "/Users",
+     "resume-agentic"
+    ]
+   }
+  },
+  {
+   "id": "pi-log-into",
+   "source": "production-incident",
+   "layer": "logGate",
+   "about": "'Is there a way to log into my work computer' matched bare /\\blogs?\\b/ → probeLog dumped main.log on a remote-login question.",
+   "input": "Is there a way to log into my work computer from another computer?",
+   "expect": {
+    "result": false
+   }
+  },
+  {
+   "id": "pi-screenshot-compare",
+   "source": "production-incident",
+   "layer": "emit",
+   "about": "Screenshot + 'compare these models' → materialize gate needed interactiveUi → no image.analyze → answer lane narrated fake read attempts.",
+   "message": "[File: /tmp/shot.png]\n\nif you compare these models which one is the best for coding",
+   "routeDecision": {
+    "taskType": "query"
+   },
+   "interactiveUi": false,
+   "expect": {
+    "skills": [
+     "image.analyze",
+     "synthesize"
+    ]
+   }
+  },
+  {
+   "id": "pi-bm25-path-pollution",
+   "source": "production-incident",
+   "layer": "searchQuery",
+   "about": "RetrieveMemory's BM25 query embedded the raw [File:] temp path → retrieval polluted by junk tokens.",
+   "input": "[File: /var/folders/2r/x/Screenshot 2026-11-25 at 7.28.04 AM.png]\n\nif you compare these models which one is the best for coding",
+   "expect": {
+    "notContains": [
+     "/var/folders",
+     "Screenshot",
+     ".png"
+    ],
+    "contains": [
+     "compare these models"
+    ]
+   }
+  },
+  {
+   "id": "pi-resume-clauses",
+   "source": "production-incident",
+   "layer": "dest",
+   "about": "Same vscode-in-tail shape, doc.read emit wording — 'upload the attached file' direction must survive in the instruction channel while the resume tail is cut.",
+   "goal": "fill out this form application on this page — upload the attached file to any file-upload field — use this extracted data:\n[30] skills xcode, vscode, insomnia",
+   "expect": {
+    "destNull": true
+   }
+  },
+  {
+   "id": "bnd-check-logs",
+   "source": "boundary",
+   "layer": "logGate",
+   "input": "check the logs for me",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-mainlog",
+   "source": "boundary",
+   "layer": "logGate",
+   "input": "what is in main.log",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-tail-log",
+   "source": "boundary",
+   "layer": "logGate",
+   "input": "tail the comms-graph log",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-these-logs",
+   "source": "boundary",
+   "layer": "logGate",
+   "input": "look at these logs",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-login-page",
+   "source": "boundary",
+   "layer": "logGate",
+   "input": "the login page is broken",
+   "expect": {
+    "result": false
+   }
+  },
+  {
+   "id": "bnd-log-on-vpn",
+   "source": "boundary",
+   "layer": "logGate",
+   "input": "how do I log on to the vpn",
+   "expect": {
+    "result": false
+   }
+  },
+  {
+   "id": "bnd-logfile-noun",
+   "source": "boundary",
+   "layer": "logGate",
+   "input": "the log output looks weird",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-form-goal",
+   "source": "boundary",
+   "layer": "formGoal",
+   "input": "fill out this form application on this page",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-form-complete",
+   "source": "boundary",
+   "layer": "formGoal",
+   "input": "complete the application form for me",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-live-page",
+   "source": "boundary",
+   "layer": "formGoal",
+   "input": "click the submit button on this page",
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "bnd-spotify",
+   "source": "boundary",
+   "layer": "formGoal",
+   "input": "add these songs to my spotify playlist",
+   "expect": {
+    "result": false
+   }
+  },
+  {
+   "id": "bnd-weather",
+   "source": "boundary",
+   "layer": "formGoal",
+   "input": "what is the weather today",
+   "expect": {
+    "result": false
+   }
+  },
+  {
+   "id": "bnd-ambient-drop",
+   "source": "boundary",
+   "layer": "emit",
+   "about": "Ambient file drop + unrelated ask — no attachment referent, no emit.",
+   "message": "[File: /tmp/shot.png]\n\nwhat is the weather today",
+   "routeDecision": {
+    "taskType": "query"
+   },
+   "interactiveUi": false,
+   "expect": {
+    "skills": null
+   }
+  },
+  {
+   "id": "bnd-action-attach",
+   "source": "boundary",
+   "layer": "emit",
+   "about": "Attachment-referenced ACTION with no named target stays declined — synthesize would analyze but never do the add.",
+   "message": "Add the songs in the screenshot to the playlist\n[File: /tmp/shot.png]",
+   "routeDecision": {
+    "taskType": "browser"
+   },
+   "interactiveUi": false,
+   "expect": {
+    "skills": null
+   }
+  },
+  {
+   "id": "bnd-spotify-emit",
+   "source": "boundary",
+   "layer": "emit",
+   "about": "UI goal + image attachment → materialize → screen.task with filePath + upload direction.",
+   "message": "add the songs in the screenshot to my Spotify playlist\n[File: /tmp/shot.png]",
+   "routeDecision": {
+    "taskType": "browser",
+    "targetService": "spotify"
+   },
+   "interactiveUi": true,
+   "expect": {
+    "skills": [
+     "image.analyze",
+     "screen.task.agent"
+    ],
+    "argsContains": [
+     "filePath",
+     "/tmp/shot.png",
+     "use this extracted data",
+     "upload the attached file"
+    ]
+   }
+  },
+  {
+   "id": "bnd-doc-fill-emit",
+   "source": "boundary",
+   "layer": "emit",
+   "about": "Doc attachment + form fill → doc.read materializes, filePath carries the upload payload.",
+   "message": "[File: /tmp/resume.docx]\n\nfill out this form application on this page",
+   "routeDecision": {
+    "taskType": "browser"
+   },
+   "interactiveUi": true,
+   "expect": {
+    "skills": [
+     "doc.read",
+     "screen.task.agent"
+    ],
+    "argsContains": [
+     "filePath",
+     "/tmp/resume.docx",
+     "upload the attached file"
+    ]
+   }
+  },
+  {
+   "id": "bnd-image-ask-emit",
+   "source": "boundary",
+   "layer": "emit",
+   "message": "[File: /tmp/chart.png]\n\nwhat does this image show",
+   "routeDecision": {
+    "taskType": "query"
+   },
+   "interactiveUi": false,
+   "expect": {
+    "skills": [
+     "image.analyze",
+     "synthesize"
+    ]
+   }
+  },
+  {
+   "id": "bnd-doc-ask-emit",
+   "source": "boundary",
+   "layer": "emit",
+   "message": "[File: /tmp/notes.docx]\n\nsummarize this document for me",
+   "routeDecision": {
+    "taskType": "query"
+   },
+   "interactiveUi": false,
+   "expect": {
+    "skills": [
+     "doc.read",
+     "synthesize"
+    ]
+   }
+  },
+  {
+   "id": "bnd-instruction-tail",
+   "source": "boundary",
+   "layer": "instruction",
+   "input": "fill the form — use this extracted data:\n[0] name [1] address",
+   "expect": {
+    "equals": "fill the form"
+   }
+  },
+  {
+   "id": "bnd-instruction-image-tail",
+   "source": "boundary",
+   "layer": "instruction",
+   "input": "add these songs to spotify\n\nExtracted from attached image:\n1. Song A — Artist B\n2. Song C",
+   "expect": {
+    "equals": "add these songs to spotify"
+   }
+  },
+  {
+   "id": "bnd-instruction-chips",
+   "source": "boundary",
+   "layer": "instruction",
+   "input": "[File: /tmp/x.png]\n[Thought: user is testing]\n\ncompare these",
+   "expect": {
+    "equals": "compare these"
+   }
+  },
+  {
+   "id": "bnd-pathstrip",
+   "source": "boundary",
+   "layer": "pathStrip",
+   "input": "open /Users/me/docs/report.pdf in preview",
+   "expect": {
+    "equals": "open in preview"
+   }
+  },
+  {
+   "id": "bnd-dest-url",
+   "source": "boundary",
+   "layer": "dest",
+   "goal": "go to github.com and find my repo",
+   "expect": {
+    "destUrlContains": "github.com"
+   }
+  },
+  {
+   "id": "bnd-entities-real",
+   "source": "boundary",
+   "layer": "entities",
+   "goal": "add \"Quiet Hour\" and \"Morning Mix\" to my playlist",
+   "expect": {
+    "contains": [
+     "Quiet Hour",
+     "Morning Mix"
+    ]
+   }
+  },
+  {
+   "id": "pi-query-attachment-emit",
+   "source": "production-incident",
+   "layer": "emit",
+   "about": "Query-routed attachment ask ('taskType=query') was declined by the _skillEnvelope gate before the emit consult ran → answer lane saw only the [File:] chip and replied it could not see the image. The emit must fire regardless of the envelope.",
+   "message": "[File: /var/folders/x/Screenshot 2026-11-25 at 10.53.02 AM.png]\n\nif you compare these models which one is the best for coding",
+   "routeDecision": {
+    "taskType": "query",
+    "suggestedIntent": "memory_retrieve"
+   },
+   "interactiveUi": null,
+   "expect": {
+    "skills": [
+     "image.analyze",
+     "synthesize"
+    ]
+   }
+  },
+  {
+   "id": "pi-axlane-self-app",
+   "source": "production-incident",
+   "layer": "selfApp",
+   "about": "0-setup run left args._frontApp unset → td-ax dumped the still-frontmost ThinkDrop/Electron window (~15 chrome els, 0 fields) → lane bailed silently to the probing walk. Self apps must resolve to the real browser.",
+   "input": "Electron",
+   "expect": {
+    "equals": true
+   }
+  },
+  {
+   "id": "b-axlane-self-app-thinkdrop",
+   "source": "boundary",
+   "layer": "selfApp",
+   "about": "Prod build reports its name as ThinkDrop.",
+   "input": "ThinkDrop",
+   "expect": {
+    "equals": true
+   }
+  },
+  {
+   "id": "b-axlane-real-browser",
+   "source": "boundary",
+   "layer": "selfApp",
+   "about": "A real browser is never self.",
+   "input": "Google Chrome",
+   "expect": {
+    "equals": false
+   }
+  },
+  {
+   "id": "pi-query-no-attachment",
+   "source": "boundary",
+   "layer": "emit",
+   "about": "Bare query without an attachment still emits nothing — the pre-gate consult only widens attachment asks.",
+   "message": "which model is the best for coding?",
+   "routeDecision": {
+    "taskType": "query",
+    "suggestedIntent": "memory_retrieve"
+   },
+   "interactiveUi": null,
+   "expect": {
+    "skills": null
+   }
+  },
+  {
+   "id": "pi-explain-page-question-card",
+   "source": "production-incident",
+   "layer": "agentGate",
+   "about": "task_8ed46ab9: 'explain to me what's on this page' on an UNBOUND Chrome window — activeDocTarget resolved via priorScreenContext but _extConnected=false → old gate required the extension → selection LLM asked 'Which page would you like me to explain?' → QuestionCard. The widened gate treats resolved-target evidence as page knowledge.",
+   "input": "explain to me what's on this page",
+   "tc": { "taskType": "query", "activeDocRef": "url", "activeDocTarget": "https://www.google.com/search?q=chinese+MSS" },
+   "extConnected": false,
+   "priorScreenContext": { "appName": "Google Chrome", "url": "https://www.google.com/search?q=chinese+MSS" },
+   "agents": [{ "id": "gmail.agent" }],
+   "llmMustNotRun": true,
+   "expect": {
+    "agents": 0,
+    "questionNull": true,
+    "llmCalled": false
+   }
+  },
+  {
+   "id": "pi-page-identity-question-drop",
+   "source": "production-incident",
+   "layer": "agentGate",
+   "about": "Sibling guard: when the skip-gate misses (taskType outside its list) but the surface is resolved, an LLM-emitted page-identity question is dropped before the user sees it.",
+   "input": "tell me about the discussion here",
+   "tc": { "taskType": "ambiguous", "activeDocRef": "url", "activeDocTarget": "https://news.ycombinator.com/" },
+   "agents": [{ "id": "gmail.agent" }],
+   "llmQuestion": "Which page are you referring to?",
+   "expect": {
+    "agents": 0,
+    "questionNull": true,
+    "asked": null
+   }
+  },
+  {
+   "id": "b-page-question-unresolved",
+   "source": "boundary",
+   "layer": "agentGate",
+   "about": "Nothing resolved — a page-identity question is legitimate and must still reach the user.",
+   "input": "explain the quarterly report",
+   "tc": { "taskType": "query" },
+   "agents": [{ "id": "gmail.agent" }],
+   "llmQuestion": "Which page would you like me to explain?",
+   "expect": {
+    "asked": true
+   }
+  },
+  {
+   "id": "b-live-page-service-named",
+   "source": "boundary",
+   "layer": "agentGate",
+   "about": "A resolved page plus a NAMED service still runs selection — the gate must not swallow service asks.",
+   "input": "post a summary of this page to slack",
+   "tc": { "taskType": "browser", "activeDocRef": "url", "activeDocTarget": "https://youtube.com/watch?v=x", "targetService": "slack" },
+   "agents": [{ "id": "slack.agent" }],
+   "llmAgents": [{ "agentId": "slack.agent", "role": "post the summary", "exists": true }],
+   "expect": {
+    "agents": 1,
+    "llmCalled": true
+   }
+  }
+ ]
+}

@@ -24,6 +24,11 @@ class StateGraph {
     this.cacheStats = { hits: 0, misses: 0 };
     this.cacheTTL = options.cacheTTL || 300000; // 5 minutes
     this.cacheEnabled = options.cacheEnabled || false;
+    // Domain-supplied ask-boundary wrapper — (stateGetter, cb, logger) => cb'.
+    // Screens every node's user-facing question against current state (e.g.
+    // dropping "which page?" once a live surface is resolved). Engine stays
+    // generic; StateGraphBuilder.full injects the domain implementation.
+    this.wrapGatherAnswer = options.wrapGatherAnswer || null;
   }
 
   /**
@@ -62,6 +67,15 @@ class StateGraph {
       // HTTP request when the user cancels, instead of waiting for a timeout.
       abortSignal: abortSignal || null,
     };
+
+    // Ask boundary: wrap the seeded gatherAnswerCallback once. The () => state
+    // getter closes over the mutable run-state object, so the filter sees the
+    // CURRENT merged node output at every ask — resolution facts produced by
+    // any earlier node (activeDocTarget, _priorScreenContext, _extSessions)
+    // apply to every downstream question.
+    if (typeof this.wrapGatherAnswer === 'function' && typeof state.gatherAnswerCallback === 'function') {
+      state.gatherAnswerCallback = this.wrapGatherAnswer(() => state, state.gatherAnswerCallback, this.logger);
+    }
 
     // Start edge may be a function (same contract as conditional edges) —
     // e.g. routing resumed plans (_planFile) straight to planExecutor.

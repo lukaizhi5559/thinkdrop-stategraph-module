@@ -389,6 +389,16 @@ module.exports = async function parseIntentV2(state) {
       finalIntent = 'command_automate';
     }
 
+    // Envelope drift detector — executionIntent is classifyTask's folded
+    // verdict for this single-step interpretation. On envelope-bound runs the
+    // overrides above should be no-ops; a divergence means the envelope
+    // missed a case the legacy overrides still catch. Log loudly so the gap
+    // is visible in intent-classifier.log before the overrides are retired.
+    const _execHint = state._taskClassification?.executionIntent;
+    if (_execHint && finalIntent !== _execHint) {
+      logger.warn(`[Node:ParseIntentV2] executionIntent drift — envelope=${_execHint} final=${finalIntent} for "${classifyMessage.slice(0, 80)}"`);
+    }
+
     logger.debug(`[Node:ParseIntentV2] intentPlan passthrough → ${finalIntent} (${finalConf}): "${classifyMessage.slice(0, 80)}"`);
     // Recursive sub-parses (multi-intent firstSub) skip the log — the parent
     // writes a 'multi-intent-pipeline' row covering the full plan instead.

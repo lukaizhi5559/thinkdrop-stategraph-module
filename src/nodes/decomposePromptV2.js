@@ -700,15 +700,20 @@ module.exports = async function decomposePromptV2(state) {
       || _tc.isRecurring === true
       || _tc.needsClarification === true;
     const _routeTable = suggestIntent(_tc, message, _shadowCtx(state));
+    // executionIntent is the envelope's corrected verdict — classifyTask folds
+    // the deterministic post-conditions (activeDocRef→retrieval, recall→memory,
+    // scheduling→execute) in at classification time. It binds over the raw
+    // semantic suggestedIntent; when absent the envelope falls back to it.
+    const _envelopeIntent = _tc.executionIntent || _tc.suggestedIntent;
     // Generative-only asks never bind an executor lane from the envelope either
     // ("help me write a haiku" + suggestedIntent command_automate is the same
     // misroute the table guard suppresses — don't reintroduce it one level down).
     const _envelopeExecutorVeto = generativeOnly(message)
-      && _tc.suggestedIntent === 'command_automate';
+      && _envelopeIntent === 'command_automate';
     // A scripture screen-continuation is a fetch+display pair, never a bound
     // single-step answer — veto the table/envelope so the guard below runs.
     const _authoritative = _scriptureScreenContinuation ? null : (_routeTable
-      || (!_isCompound && !_envelopeExecutorVeto && _tc.suggestedIntent ? { intent: _tc.suggestedIntent, rule: 'envelope' } : null));
+      || (!_isCompound && !_envelopeExecutorVeto && _envelopeIntent ? { intent: _envelopeIntent, rule: _tc.executionIntent ? 'envelope-exec' : 'envelope' } : null));
     if (_authoritative) {
       const _intent = _authoritative.intent;
       logger.info(`[Node:DecomposePromptV2] authoritative route — ${_authoritative.rule} → ${_intent}`);

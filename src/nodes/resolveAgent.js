@@ -7,6 +7,7 @@ const { parseLlmJson } = require('../utils/parseLlmJson');
 const { fuzzyMatch } = require('../utils/fuzzyMatch');
 const { _canonicalService } = require('../utils/localPlanTemplates');
 const { makeAskDecision, boundedDecision } = require('../utils/askDecision');
+const { _liveSurface, isIdentityResolved, isReferentIdentityQuestion } = require('../utils/liveSurface');
 
 /**
  * resolveAgent.js — StateGraph node
@@ -556,7 +557,7 @@ function _parseSelectionJson(text, logger) {
   return null;
 }
 
-async function _callSelectionLLM(llmBackend, userMessage, registeredAgents, priorQA, logger, attempt = 1, taskClassification = null, conversationHistory = null, askDecision = null) {
+async function _callSelectionLLM(llmBackend, userMessage, registeredAgents, priorQA, logger, attempt = 1, taskClassification = null, conversationHistory = null, askDecision = null, surfaceBlock = '') {
   const agentBlock = registeredAgents.length > 0
     ? `\n\nREGISTERED AGENTS:\n${registeredAgents.map(a => {
       const caps = Array.isArray(a.capabilities) ? a.capabilities.join(', ') : '';
@@ -592,7 +593,7 @@ async function _callSelectionLLM(llmBackend, userMessage, registeredAgents, prio
     ? '\n\nCRITICAL: Return ONLY a JSON object. No markdown fences, no explanation, no bullet points, no text outside the JSON.'
     : '';
 
-  const prompt = `USER TASK: "${userMessage}"${agentBlock}${priorBlock}${conversationBlock}${followUpBlock}${strictInstruction}
+  const prompt = `USER TASK: "${userMessage}"${agentBlock}${priorBlock}${conversationBlock}${followUpBlock}${surfaceBlock}${strictInstruction}
 
 Select the right agent(s) for this task, or ask the user if ambiguous.`;
 
@@ -635,7 +636,7 @@ Select the right agent(s) for this task, or ask the user if ambiguous.`;
     if (!parsed) {
       if (attempt === 1) {
         logger.warn(`[Node:ResolveAgent] Could not parse JSON on attempt 1 — retrying with stricter prompt`);
-        return _callSelectionLLM(llmBackend, userMessage, registeredAgents, priorQA, logger, attempt + 1);
+        return _callSelectionLLM(llmBackend, userMessage, registeredAgents, priorQA, logger, attempt + 1, taskClassification, conversationHistory, askDecision, surfaceBlock);
       }
       logger.warn(`[Node:ResolveAgent] Could not parse JSON after retry — attempting targetService fallback`);
       return _targetServiceFallback(registeredAgents, taskClassification, 'No structured selection returned.');
@@ -688,9 +689,37 @@ function _targetServiceFallback(registeredAgents, taskClassification, reasoning)
   return { agents: [], reasoning: reasoning, question: 'Which service or agent should I use?' };
 }
 
+// True when the agent spec names the same host as the bound live page —
+// either via the LLM-emitted startUrl or a service/agentId stem contained in
+// the hostname ("aijoinhandshake" ⊆ "aijoinhandshake.com"). Length floor on
+// the stem avoids matching generic short stems.
+function _agentIsPageHost(_a, agentId, service, startUrl, docHost) {
+  if (!docHost) return false;
+  try {
+    const su = startUrl
+      ? new URL(/^https?:/i.test(startUrl) ? startUrl : `https://${startUrl}`).hostname.replace(/^www\./, '').toLowerCase()
+      : null;
+    if (su && su === docHost) return true;
+  } catch (_) { /* unparsable startUrl — stem check below still applies */ }
+  const stem = String(service || agentId.replace(/\.agent$/, '')).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const hostFlat = docHost.replace(/[^a-z0-9]/g, '');
+  return !!stem && stem.length >= 4 && hostFlat.includes(stem);
+}
+
 async function _normalizeAgentResult(result, registeredAgents, userMessage, mcpAdapter, logger, taskClassification = null) {
   const normalized = { agents: [], reasoning: result.reasoning || '', question: result.question || null };
   const registeredIds = new Set((registeredAgents || []).map(a => a.id?.toLowerCase()).filter(Boolean));
+
+  // Read-only live-page referent — the bound tab's URL is the subject; a
+  // service agent minted from its hostname is never onboardable.
+  let _docHost = null;
+  try {
+    _docHost = taskClassification?.activeDocRef === 'url' && taskClassification?.activeDocTarget
+      ? new URL(taskClassification.activeDocTarget).hostname.replace(/^www\./, '').toLowerCase()
+      : null;
+  } catch (_) { _docHost = null; }
+  const _readOnlyPageRef = !!_docHost
+    && !(Array.isArray(taskClassification?.interactiveActions) && taskClassification.interactiveActions.length);
 
   for (const a of (result.agents || [])) {
     if (!a || typeof a !== 'object') continue;
@@ -743,6 +772,18 @@ async function _normalizeAgentResult(result, registeredAgents, userMessage, mcpA
     // — onboarding (incl. startUrl resolution) is a compile-time step, so the
     // runtime never resolves URLs for agents it won't build.
     const startUrl = a.startUrl || null;
+
+    // Host-minted read agent — for a read-only live-page referent
+    // (activeDocRef:'url'), the LLM mints a service agent named after the
+    // bound tab's HOSTNAME ("aijoinhandshake.agent" for the open
+    // aijoinhandshake.com page). There is nothing to onboard — the page is
+    // already open; app.agent scan_page / copy_page reads it. The pick only
+    // dead-ends on preflight's agent_not_onboarded (observed: "what's on the
+    // page" → needs_plan with no runnable plan). Mutation asks keep the pick.
+    if (!exists && _readOnlyPageRef && _agentIsPageHost(a, agentId, service, startUrl, _docHost)) {
+      logger.info(`[Node:ResolveAgent] Dropping host-minted agent ${agentId} — live page ${_docHost} is already open; generic page-read skills cover a read-only referent`);
+      continue;
+    }
 
     normalized.agents.push({
       agentId,
@@ -1089,21 +1130,35 @@ module.exports = async function resolveAgent(state) {
     logger.info(`[Node:ResolveAgent] local-file subject but service mentioned (targetService=${_tc.targetService || 'null'}, mentionsService=${_mentionsService}, isFollowUp=${!!_tc.isFollowUp}) — proceeding to LLM selection`);
   }
 
-  // ── Skip: live-page browser task, extension connected, no service named ────
-  // "fill out this form on my screen" resolves to the active extension tab
-  // (activeDocRef='url' via the deixis fallback + _extConnected). Asking
-  // "which website is the form on?" is wrong — the page is already known.
-  // Return an empty selection like the local-file skip; the browser lane
-  // (dom.act / form.fill.agent) is driven by taskType, not by picked agents.
+  // ── Skip: live-page browser task, surface resolved, no service named ───────
+  // "fill out this form on my screen" resolves to the active page
+  // (activeDocRef='url' via the deixis fallback). Asking "which website is the
+  // form on?" is wrong — the page is already known. Return an empty selection
+  // like the local-file skip; the browser lane (dom.act / form.fill.agent /
+  // scan_page) is driven by taskType, not by picked agents.
   // taskType is a flaky label for these reads — observed: "sum up the good
   // comments on this page" classified 'query' + activeDocRef:'url' (deixis
   // fallback) → the gate missed and a full LLM agent-selection round ran for
   // a plain page read. An activeDocRef/ext-hint means the bound tab IS the
   // subject regardless of the label.
-  const _livePageSubject = !!_tc && state._extConnected === true && (
+  // Page knowledge does NOT require a bound extension tab — observed:
+  // "explain to me what's on this page" on an UNBOUND Chrome window had
+  // activeDocTarget (from _priorScreenContext / active-app context) but
+  // _extConnected:false, so the gate missed and the selection LLM asked
+  // "Which page would you like me to explain?" — a question that is
+  // unanswerable-by-design once the surface is resolved. Any resolved-target
+  // evidence (ext connection, activeDocTarget, ext hint, prior screen URL,
+  // promoted browser URL) counts.
+  const _pageKnown = state._extConnected === true
+    || !!_tc?.activeDocTarget
+    || !!state._extSessionHint
+    || !!state._priorScreenContext?.url
+    || !!state.activeBrowserUrl;
+  const _livePageSubject = !!_tc && _pageKnown && (
     (_tc.taskType === 'browser' || _tc.taskType === 'command_automate'
       || _tc.taskType === 'query' || _tc.taskType === 'screen_intelligence')
-    && (_tc.activeDocRef === 'url' || state.activeDocRef === 'url' || state._extSessionHint)
+    && (_tc.activeDocRef === 'url' || state.activeDocRef === 'url'
+      || state._extSessionHint || !!_tc.activeDocTarget)
   );
   if (_livePageSubject && !_tc.targetService && !_messageMentionsServiceOrAgent(userMessage, registeredAgents)) {
     logger.info(`[Node:ResolveAgent] live-page browser task on bound extension tab — skipping agent selection: "${userMessage.slice(0, 80)}"`);
@@ -1124,7 +1179,7 @@ module.exports = async function resolveAgent(state) {
     if (progressCallback) progressCallback({ type: 'planning', message: 'Selecting the right agent…' });
     logger.info(`[Node:ResolveAgent] Round ${round + 1}/${MAX_ROUNDS} — selecting agents for: "${userMessage.slice(0, 80)}"`);
 
-    const result = await _callSelectionLLM(llmBackend, userMessage, registeredAgents, priorAnswers, logger, 1, state._taskClassification, state.conversationHistory, makeAskDecision(mcpAdapter));
+    const result = await _callSelectionLLM(llmBackend, userMessage, registeredAgents, priorAnswers, logger, 1, state._taskClassification, state.conversationHistory, makeAskDecision(mcpAdapter), _liveSurface(state).block);
 
     // Provider outage — every LLM backend failed. Exit the graph with a clean
     // user-facing explanation instead of an agent-selection question.
@@ -1147,6 +1202,18 @@ module.exports = async function resolveAgent(state) {
     }
 
     const normalized = await _normalizeAgentResult(result, registeredAgents, userMessage, mcpAdapter, logger, state._taskClassification);
+
+    // Page/site/tab/URL/file-identity questions are unanswerable-by-design
+    // once the referent identity is settled — the deictic referent IS the
+    // active surface (or a named service's canonical home). Observed:
+    // "explain to me what's on this page" → LLM returned question "Which page
+    // would you like me to explain?" while activeDocTarget held the resolved
+    // SERP URL. Drop the question; the empty-selection passthrough hands the
+    // read to deterministic page skills (scan_page/copy_page).
+    if (normalized.question && isIdentityResolved(state) && isReferentIdentityQuestion(normalized.question, state)) {
+      logger.info(`[Node:ResolveAgent] Dropping page-identity question — referent already resolved: "${normalized.question.slice(0, 80)}"`);
+      normalized.question = null;
+    }
 
     logger.info(`[Node:ResolveAgent] Selection: ${normalized.agents.length} agent(s), question: ${normalized.question || 'none'}`);
 
@@ -1194,6 +1261,7 @@ module.exports = async function resolveAgent(state) {
 // Exposed for unit tests only.
 module.exports._fallbackStartUrl = _fallbackStartUrl;
 module.exports._isParkingContent = _isParkingContent;
+module.exports._agentIsPageHost = _agentIsPageHost;
 module.exports._verifyDiscoveredUrl = _verifyDiscoveredUrl;
 module.exports._resolveStartUrlForService = _resolveStartUrlForService;
 module.exports._discoverVerifiedStartUrl = _discoverVerifiedStartUrl;

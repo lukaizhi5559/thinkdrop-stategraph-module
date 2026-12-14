@@ -17,58 +17,12 @@
 const { classifyTask, deriveResolution } = require('../utils/classifyTask');
 const { makeAskDecision: _makeAskDecision, boundedDecision: _boundedDecision } = require('../utils/askDecision');
 const { forceClassifyLocalPlan, looksLikeLocalOp, SERVICE_ALIASES } = require('../utils/localPlanTemplates');
+// Binary web-access + service-surface verdicts — shared with classifyTask
+// (production) and comms-graph dispatch so an unverified 'interactive' claim
+// is corrected at EVERY seam, not only in-graph.
+const { confirmWebAccessMode, confirmServiceSurface } = require('../utils/webAccessConfirm');
 // Canonical patterns live in shared/text-patterns.cjs — update there, not here.
 const { REFERENTIAL_RE, FILE_WRITE_VERB_RE, DEICTIC_CONTINUATION_RE, CONVERSATION_RECALL_RE, EPISODIC_RE, SCREEN_OBSERVATION_RE, AMBIENT_ARTIFACT_RE, ACTION_VERB_RE, LIVE_PAGE_REF_RE, PAGE_ITEM_REF_RE, NAV_VERB_START_RE, NAMED_APP_RE, LEAD_AWAY_VERB_RE, PERSON_PRONOUN_RE, substituteReferent } = require('../utils/textPatterns.cjs');
-
-/**
- * Binary web-access confirmation — runs only when classifyTask returns
- * webAccessMode='interactive' but interactiveActions is empty (the LLM said
- * interactive without naming a single action). Returns 0 (public_read) or
- * 1 (interactive). Fails safe to 1 (keep interactive) on any error so a real
- * interactive task is never wrongly downgraded.
- *
- * Uses maxTokens:1 + temperature:0 for the most stable possible LLM output.
- */
-async function _confirmWebAccessMode(userMessage, llmBackend, logger, askDecision, extSessions) {
-  if ((!llmBackend && typeof askDecision !== 'function') || !userMessage) return 1;
-  const _boundHosts = (extSessions || [])
-    .map(s => { try { return new URL(s.url).hostname.replace(/^www\./, ''); } catch (_) { return null; } })
-    .filter(Boolean);
-  const _boundCtx = _boundHosts.length
-    ? ` The user's browser currently has these live pages bound to automation: ${_boundHosts.join(', ')} — if the prompt acts on or continues from one of those open pages, it IS interactive.`
-    : '';
-  return _boundedDecision({
-    site: 'resolveReferencesV2.webAccessMode',
-    askDecision,
-    questions: [{
-      id: 'interactive', type: 'noul',
-      question: "Does this prompt require the user's real browser session — login/account access, form submission — OR did the user explicitly ask to open/navigate a website or see the result in a browser or on screen, OR does it act on a page already open in the user's browser? false = public_read (search, browse, read, download, no browser surface); true = interactive (login, account data, form, cart, post, send, play, explicit 'open/goto <site>' / 'in the browser' request, OR acting on an already-open bound page)." + _boundCtx,
-    }],
-    state: `Prompt: "${userMessage}"${_boundCtx}`,
-    local: (a) => a.interactive?.bool == null ? null : (a.interactive.bool ? 1 : 0),
-    remote: async () => {
-      try {
-        const prompt = `Does this prompt require the user's real browser session — login/account access, form submission — OR did the user explicitly ask to open/navigate a website or see the result in a browser or on screen? Or can it be completed with public web search/crawl alone?
-
-Prompt: "${userMessage}"
-
-Answer ONLY "0" (public_read — search, browse, read, download, no browser surface requested) or "1" (interactive — login, account data, form, cart, post, send, play, or an explicit "open/goto <site>" / "in the browser" / "on my screen" request).`;
-        const raw = await llmBackend.generateAnswer(prompt, {
-          query: prompt,
-          context: { systemInstructions: 'Answer with a single digit: 0 or 1.' },
-        }, { maxTokens: 1, temperature: 0, fastMode: true, taskType: 'classification' });
-        const text = typeof raw === 'string' ? raw : (raw?.text || raw?.content || '');
-        const answer = text.trim();
-        logger.info(`[Node:ResolveReferencesV2] binary confirmation raw="${answer}"`);
-        return answer === '0' ? 0 : 1;
-      } catch (e) {
-        logger.warn(`[Node:ResolveReferencesV2] binary confirmation failed: ${e.message} — keeping interactive`);
-        return 1;
-      }
-    },
-    logger,
-  });
-}
 
 function stripHtml(text) {
   return text ? text.replace(/<[^>]*>/g, '') : text;
@@ -1388,7 +1342,7 @@ module.exports = async function resolveReferencesV2(state) {
       _taskClassification.interactiveActions.length === 0 &&
       !state._onScreenRef) {
     logger.info('[Node:ResolveReferencesV2] interactive mode with no listed actions — running binary confirmation');
-    const _confirm = await _confirmWebAccessMode(message, state.llmBackend || null, logger, _makeAskDecision(state.mcpAdapter), _extSessions);
+    const _confirm = await confirmWebAccessMode({ userMessage: message, llmBackend: state.llmBackend || null, logger, askDecision: _makeAskDecision(state.mcpAdapter), extSessions: _extSessions, site: 'resolveReferencesV2.webAccessMode' });
     if (_confirm === 0) {
       _taskClassification.webAccessMode = 'public_read';
       _taskClassification.requiresDOM = false;
@@ -1409,7 +1363,7 @@ module.exports = async function resolveReferencesV2(state) {
   if ((_taskClassification.webAccessMode === 'public_read' || _taskClassification.webAccessMode === 'download') &&
       _taskClassification.targetService) {
     logger.info(`[Node:ResolveReferencesV2] ${_taskClassification.webAccessMode} + targetService="${_taskClassification.targetService}" — running binary confirmation`);
-    const _confirm = await _confirmWebAccessMode(message, state.llmBackend || null, logger, _makeAskDecision(state.mcpAdapter));
+    const _confirm = await confirmWebAccessMode({ userMessage: message, llmBackend: state.llmBackend || null, logger, askDecision: _makeAskDecision(state.mcpAdapter), site: 'resolveReferencesV2.webAccessMode' });
     if (_confirm === 1) {
       _taskClassification.webAccessMode = 'interactive';
       _taskClassification.isBrowseOnly = false;
@@ -1425,6 +1379,29 @@ module.exports = async function resolveReferencesV2(state) {
       logger.info(`[Node:ResolveReferencesV2] binary confirmation: 1 → upgraded to interactive (service=${_taskClassification.targetService})`);
     } else {
       logger.info('[Node:ResolveReferencesV2] binary confirmation: 0 → keeping public_read');
+      // The service may still be the research SUBJECT, not the surface — an
+      // unregistered name (e.g. "handshake_ai" minted from the research topic)
+      // that stays in the envelope blocks the public-research lane for what
+      // is really a SERP answer. Registered services keep domain-hint role.
+      const _svc = _taskClassification.targetService;
+      const _registered = (() => {
+        try {
+          if (SERVICE_ALIASES[_svc]) return true;
+          const dir = require('path').join(require('os').homedir(), '.thinkdrop', 'agents');
+          return require('fs').readdirSync(dir).some(f => f === `${_svc}.agent.md`);
+        } catch (_) { return false; }
+      })();
+      if (!_registered) {
+        const _isSurface = await confirmServiceSurface({
+          service: _svc, userMessage: message, llmBackend: state.llmBackend || null,
+          logger, askDecision: _makeAskDecision(state.mcpAdapter), site: 'resolveReferencesV2.serviceSurface',
+        });
+        if (!_isSurface) {
+          logger.info(`[Node:ResolveReferencesV2] targetService "${_svc}" is the research subject, not the surface — dropping`);
+          _taskClassification.researchSubject = _taskClassification.researchSubject || _svc;
+          _taskClassification.targetService = null;
+        }
+      }
     }
   }
 

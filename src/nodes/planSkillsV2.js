@@ -310,6 +310,17 @@ function _rewriteBrowserStepsToAtomicAgents(skillPlan, logger, userMessage) {
     // one gap in the lockdown: guide.step→url.first→dom.act→turn.loop
     // leaked through as [guide, url.first, screen.task, synth].
     const _MERGEABLE_UI = new Set([..._DORMANT_UI, 'url.first.agent', 'screen.task.agent', 'screen.act.agent']);
+    // Deterministic recipe payloads must survive a merge — the verbatim-prompt
+    // rebuild below otherwise un-pipes designed data (observed: the
+    // materialize emit's "…use this extracted data:\n{{prev_stdout}}" spec got
+    // replaced by the raw ask, so the fill step had no resume data and the
+    // auto-loop invented {{name}}/{{email}} placeholders and typed them into
+    // the form). Whitelist = args screen.task.agent consumes + recipe keys.
+    const _CARRY_ARG_KEYS = new Set([
+      'text', 'title', 'service', 'sessionId', 'windowOnly', 'fastAx', 'answers',
+      'plan', 'entityItems', 'tsv', 'data', 'display', 'filePath',
+      '_frontApp', '_browserName', '_containerSearch', '_startUrl', '_tabMatch',
+    ]);
     let _pending = null;
     const _flush = () => {
       if (!_pending) return;
@@ -322,8 +333,11 @@ function _rewriteBrowserStepsToAtomicAgents(skillPlan, logger, userMessage) {
             // The user's verbatim request wins over planner paraphrase —
             // reworded goals ("In the Spotify desktop app, ...") invent
             // nonexistent targets, fragment learned-flow keys, and drop
-            // entity words the recipe slots need.
-            args: { prompt: userMessage || _pending.goal } });
+            // entity words the recipe slots need. But a {{…}} token marks a
+            // designed data pipe (e.g. {{prev_stdout}} filled at dispatch) —
+            // keep the crafted prompt or the step silently loses its data.
+            args: { ..._pending.extraArgs,
+                    prompt: _pending.hasTemplate ? _pending.goal : (userMessage || _pending.goal) } });
       _pending = null;
     };
     for (const step of skillPlan) {
@@ -335,7 +349,9 @@ function _rewriteBrowserStepsToAtomicAgents(skillPlan, logger, userMessage) {
       const isRead = (step.skill === 'app.agent' && _APP_READ_ACTIONS.has(String(a.action || '')))
         || (step.skill === 'screen.act.agent' && Array.isArray(a.steps) && a.steps.some(s => s?.action === 'copy_page'));
       if (_pending && (_pending.read !== isRead)) _flush();
-      if (!_pending) _pending = { read: isRead, goal: '', desc: step.description };
+      if (!_pending) _pending = { read: isRead, goal: '', desc: step.description, extraArgs: {}, hasTemplate: false };
+      if (/\{\{[^{}]*\}\}/.test(JSON.stringify(a))) _pending.hasTemplate = true;
+      for (const k of _CARRY_ARG_KEYS) if (a[k] !== undefined) _pending.extraArgs[k] = a[k];
       if (goal && !_pending.goal.includes(goal)) _pending.goal = _pending.goal ? `${_pending.goal} ${goal}` : goal;
     }
     _flush();

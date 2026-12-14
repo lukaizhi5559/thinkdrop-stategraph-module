@@ -37,6 +37,7 @@
 // Canonical patterns live in shared/text-patterns.cjs — update there, not here.
 const { CONVERSATION_RECALL_META_RE, ACTIVITY_RECALL_RE, MEMORY_STORE_DIRECTIVE_RE, ELLIPTICAL_FOLLOWUP_RE, BARE_AFFIRM_RE, BARE_DECLINE_RE, FILE_PATH_RE, SCREEN_VISUAL_KIND_RE, SCREEN_DELIVERABLE_RE, VISUAL_INTO_APP_RE, SCREEN_CHART_RE, SCREEN_DECK_RE, SCREEN_DOC_RE, SCREEN_SCENE_RE, SCREEN_THREE_RE, SCREEN_OBSERVATION_RE, LIVE_PAGE_REF_RE } = require('./textPatterns.cjs');
 const { _canonicalService, SERVICE_ALIASES } = require('./localPlanTemplates');
+const { confirmWebAccessMode, confirmServiceSurface } = require('./webAccessConfirm');
 
 function _historyUserTexts(history) {
   if (Array.isArray(history)) {
@@ -267,10 +268,11 @@ Field rules:
   - NEVER ask when isFollowUp is true and followUpTarget is resolved — EXCEPT for scheduling tasks where the notification/delivery method is missing (followUpTarget is the task content, not the delivery method)
 
 - targetService: the specific external service named (e.g. "gmail", "github", "youtube"). null for local tasks. CRITICAL: set targetService ONLY when the user EXPLICITLY names the service in the message — never infer or invent one. "pull up John 3:16" names NO service → null (do not output "biblegateway"). "find videos about X" names no service → null. A service the user didn't type is always wrong.
+  SUBJECT vs SURFACE: the service must be the surface the task operates ON — searching it, checking it, acting inside it ("search amazon for X", "check my gmail", "events on eventbrite"). A service/company/site name that is only the SUBJECT being researched or asked about is NOT a targetService → null. "look online and see what the handshake test requires" → handshake is the subject → null. "what is joinhandshake", "background on company X", "how hard are Y's coding tests" → null. "research smoothstack" → null. Setting targetService to a research subject routes the task to site automation the user never asked for.
 
 - isRecurring: true for "every day", "daily", "weekly", "remind me every", "alarm", "recurring", "each morning"
 
-- isBrowseOnly: true when taskType is "browser" AND there is no send/message/notify intent
+- isBrowseOnly: true when taskType is "browser" AND the user wants to navigate-and-browse a NAMED service's UI (targetService is set) AND there is no send/message/notify intent. false when the task is a plain web lookup/research with no named surface to drive — public web research is not a browse task.
 
 - isAppUiInspection: true when taskType is "query" AND the task is specifically asking to locate, find, show, or identify a UI element WITHIN a named desktop app (e.g. "show me where the message input area is in Slack", "where is the toolbar in Figma", "find the send button in Discord", "locate the settings panel in Notion", "point me to the search bar in Slack"). These require app.agent to capture and analyze that specific app's screen. false for all other cases, including passive screen observations ("what's on my screen") and general knowledge questions.
 
@@ -287,14 +289,14 @@ Field rules:
       a) ACCOUNT DATA: reading the user's OWN account surfaces — my emails/inbox/unread/messages/DMs/notifications/orders/subscriptions/feed ("check my gmail for unread emails", "check my linkedin notifications") — reading your own account requires the logged-in session even though it's a read.
       b) NAV VERBS: the user directs the browser somewhere — "goto <site>", "open <site>", "navigate to <site>" — including when followed by a read task ("goto youtube and lookup X"). EXCEPTION: search-and-extract-first-result tasks stay public_read per the "click the first result" rule below.
       c) DELIVERY REQUEST: the user asks to see the result on a surface — "in the browser", "on my screen", "in chrome" ("show videos of X from youtube in the browser").
-      Also use "interactive" whenever requiresDOM is true, and as the DEFAULT when taskType is "browser" but the needed access is unclear.
+      Also use "interactive" whenever requiresDOM is true. When the needed access is unclear AND the message describes NO concrete interactive action (login, send, fill, cart, filter, playback, form submit), prefer "public_read" — "look online", "look up", "research", "see what X requires", "how hard are they" describe reading public information, not driving a UI. An unverified "interactive" claim forces a visible browser takeover the task doesn't need.
   - "none": the task does not touch the web (local file/system/app tasks, memory, scheduling, pure knowledge queries).
   Key distinction — NAMING a site is NOT enough for "interactive": "download a bird sound from freemusicarchive.org" is "download" (public file), "look up cheap X on amazon" is "public_read" (research), but "add X to my amazon cart" is "interactive" (account action), and "check my gmail inbox" is "interactive" (account data). Download/public_read tasks NEVER need a service agent or auth — they use generic web-search/curl/crawl skills.
   Examples: "Search eBay for 'vintage children's Bible'" → public_read (research — no nav verb, public data), "Search Amazon for cheap exercise equipment" → public_read (research), "Add the Bible to my eBay cart" → interactive (account action), "Send an email via Gmail" → interactive (send), "Check my gmail for unread emails from X" → interactive (account read), "Goto youtube and lookup X" → interactive (nav verb), "show videos of X from youtube in the browser" → interactive (delivery request), "show videos of X from youtube" → public_read (answer-focused).
   Image/listing requests are public_read UNLESS a delivery request is present: "show pics of X on [site]", "show me pictures of X for sale on [site]", "find images of X on [site]" → public_read, but "show pics of X on my screen" / "...in the browser" → interactive. "for sale" / "on sale" / "cheap" / "deals" in these prompts are product DESCRIPTORS, not filter requests.
   Example: "show pics of baby clothes for sale on amazon" → public_read (research — user wants to see product images, "for sale" describes the products, not a filter action).
 
-- interactiveActions: list the specific interactive actions this prompt requires, or [] if none. Valid actions: login, oauth, add_to_cart, checkout, place_order, send_message, send_email, post, comment, like, share, follow, subscribe, retweet, react, vote, play_media, pause_media, skip_media, shuffle, repeat, fill_form, submit_form, upload, publish, delete, edit, create, update, deploy, merge_pr, approve_pr, assign_task, settings_change, filter_ui, sort_ui, date_picker, book_reservation, read_account, view_page. Use read_account for account-owned reads (my emails/inbox/notifications/orders) and view_page for explicit browser-delivery or nav-verb requests ("goto X and lookup Y", "show X in the browser"). Set to [] when the task is simple search, browse, read, download, or lookup — those are NOT interactive actions. When webAccessMode is "interactive", this array MUST be non-empty (list the actions that make it interactive). When webAccessMode is "public_read", "download", or "none", this MUST be [].
+- interactiveActions: list the specific interactive actions this prompt requires, or [] if none. Valid actions: login, oauth, add_to_cart, checkout, place_order, send_message, send_email, post, comment, like, share, follow, subscribe, retweet, react, vote, play_media, pause_media, skip_media, shuffle, repeat, fill_form, submit_form, upload, publish, delete, edit, create, update, deploy, merge_pr, approve_pr, assign_task, settings_change, filter_ui, sort_ui, date_picker, book_reservation, read_account, view_page. Use read_account for account-owned reads (my emails/inbox/notifications/orders) and view_page for explicit browser-delivery or nav-verb requests ("goto X and lookup Y", "show X in the browser"). Set to [] when the task is simple search, browse, read, download, or lookup — those are NOT interactive actions. When webAccessMode is "interactive", this array MUST be non-empty (list the actions that make it interactive). When webAccessMode is "public_read", "download", or "none", this MUST be []. If the message describes no concrete interactive action, set interactiveActions=[] AND webAccessMode="public_read" — never emit "interactive" with an empty actions list.
   IMPORTANT: "for sale" / "on sale" / "cheap" / "deals" / "discount" are product DESCRIPTORS, not filter actions. Do NOT set filter_ui for these. filter_ui requires an EXPLICIT filter/refine request like "filter by price under $50", "sort by rating", "only show prime eligible", "narrow down to size medium". A prompt like "show pics of baby clothes for sale on amazon" has NO interactive actions — set interactiveActions to [].
   IMPORTANT: "click the first result", "open the first product", "follow the first link", "select the first item", or similar phrasing is URL SELECTION for reading/extraction — NOT an interactive DOM action. When the overall goal is to search a site and then read/extract the first result, keep webAccessMode="public_read", requiresDOM=false, and interactiveActions=[]. Only mark it interactive if the user also wants to add-to-cart, checkout, filter, fill a form, or otherwise mutate state on that page.
 
@@ -355,6 +357,7 @@ EXAMPLES (webAccessMode — one per decision boundary):
   User: "filter amazon results by price under $50" → {"taskType":"browser","targetService":"amazon","requiresDOM":true,"webAccessMode":"interactive","interactiveActions":["filter_ui"]}
   User: "Open Etsy and search for 'wooden cross wall art' then click the first result" → {"taskType":"browser","targetService":"etsy","requiresDOM":false,"webAccessMode":"public_read","interactiveActions":[]}
   User: "look online for other pizzas that are good" → {"taskType":"browser","webAccessMode":"public_read"}
+  User: "look online and see what the handshake code signal test requires and how hard they are" → {"taskType":"query","suggestedIntent":"web_search","targetService":null,"webAccessMode":"public_read","interactiveActions":[]}  // handshake is the research SUBJECT, not a surface; no UI action described
   User: "what's the latest on the spacex launch" → {"taskType":"query","webAccessMode":"public_read"}
   User: "read this article https://example.com/post" → {"taskType":"browser","webAccessMode":"public_read"}
   User: "send an email via gmail" → {"taskType":"messaging","targetService":"gmail","webAccessMode":"interactive"}
@@ -765,6 +768,7 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
     activeDocTarget: null,
     mediaListing: 'none',
     suggestedIntent: null,
+    executionIntent: null,
     isScreenOutput: false,
     screenOutputAction: null,
     screenOutputKind: null,
@@ -803,6 +807,7 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
       isConversationRecall: true,
       isFollowUp: false,
       followUpTarget: null,
+      executionIntent: 'memory_retrieve',
     };
   }
 
@@ -1063,12 +1068,17 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
     // the first result" on a bound Amazon/SERP page must stay interactive so
     // the click lands on the real page, not a public-read extraction.
     const _boundSessions = Array.isArray(options.extSessions) ? options.extSessions.filter(s => s && s.url && /^https?:/i.test(s.url)) : [];
+    // Deterministic bound-session forces below are DELIBERATE interactive
+    // claims (a live tab IS the surface) — the unverified-claim confirmation
+    // must not second-guess them; only model-emitted interactive+[] gets it.
+    let _forcedInteractive = false;
     if (_isFirstResultExtract && _boundSessions.length && (webAccessMode === 'interactive' || requiresDOM)) {
       logger.info(`[classifyTask] first-result pattern but ${_boundSessions.length} bound session(s) live — keeping interactive: "${userMessage.slice(0, 80)}"`);
       parsed.interactiveActions = _interactiveActions.length ? _interactiveActions : ['view_page'];
       _interactiveActions = parsed.interactiveActions;
       if (!requiresDOM) requiresDOM = true;
       webAccessMode = 'interactive';
+      _forcedInteractive = true;
     }
     // Bound-context rule — a page-deictic action ("click the first result",
     // "scroll down", "select that one", "search for X") while a real tab is
@@ -1090,6 +1100,7 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
       logger.info(`[classifyTask] page-deictic/bare-search with ${_boundSessions.length} bound session(s) — forcing interactive: "${userMessage.slice(0, 80)}"`);
       webAccessMode = 'interactive';
       requiresDOM = true;
+      _forcedInteractive = true;
       if (!_interactiveActions.length) {
         parsed.interactiveActions = ['view_page'];
         _interactiveActions = parsed.interactiveActions;
@@ -1108,14 +1119,10 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
     // (observed: "go to YouTube and watch a Mike Wenger video" →
     // requiresDOM:true + [] → planHelpers' sessionish check forced every
     // step into the dom.act lane). requiresDOM means DOM work — with no
-    // actions there is no DOM work, so drop the flag. Interactive keeps its
-    // mode but backfills 'view_page' the same way the bound-session rules do.
+    // actions there is no DOM work, so drop the flag.
     if (requiresDOM && !_interactiveActions.length) {
       logger.info(`[classifyTask] requiresDOM with empty interactiveActions — dropping requiresDOM: "${userMessage.slice(0, 80)}"`);
       requiresDOM = false;
-    }
-    if (webAccessMode === 'interactive' && !_interactiveActions.length) {
-      parsed.interactiveActions = ['view_page'];
     }
 
     if (requiresDOM) webAccessMode = 'interactive';
@@ -1221,6 +1228,31 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
       logger.info(`[classifyTask] Query-taskType targetService "${parsedTargetService}" named only inside followUpTarget — dropping`);
       parsedTargetService = null;
     }
+    // Subject-vs-surface guard — a service name survives the mention check
+    // while only being the research SUBJECT ("see what the handshake test
+    // requires"), never the surface the task operates on. The phantom guard
+    // can't tell the difference when the name is literally in the text, and
+    // a subject service blocks the public-research lane while pinning the
+    // capability gate into a planning grill. Only UNREGISTERED names reach
+    // the verdict — a curated/registered service (amazon, youtube) named
+    // verbatim is ground-truth surface evidence; media-listing tasks keep
+    // the named site as the source-domain hint. Fails safe: keep.
+    if (parsedTargetService
+        && (parsed.taskType === 'browser' || parsed.taskType === 'query')
+        && webAccessMode !== 'interactive' && !requiresDOM
+        && parsed.mediaListing !== 'image' && parsed.mediaListing !== 'video'
+        && !SERVICE_ALIASES[parsedTargetService]
+        && !_registeredServiceNames().has(parsedTargetService)) {
+      const _isSurface = await confirmServiceSurface({
+        service: parsedTargetService, userMessage: classifiedMessage,
+        llmBackend, logger, askDecision: _askDec, site: 'classifyTask.serviceSurface',
+      });
+      if (!_isSurface) {
+        logger.info(`[classifyTask] targetService "${parsedTargetService}" is the research subject, not the surface — dropping`);
+        parsed.researchSubject = parsedTargetService;
+        parsedTargetService = null;
+      }
+    }
     // Deterministic recovery — a bare token that names a registered service
     // ("open chatgpt") is ground truth even when the remote classifier emits
     // null. Same _lexicalTargetService the local-decision path uses; scans
@@ -1245,19 +1277,107 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
     // as the phantom-service check; runs AFTER lexical recovery so a
     // recovered service also coerces, and inside classifyTask so memo-cached
     // verdicts were already coerced at production.
-    const _MUTATION_VERB_RE = /\b(set|create|add|make|new|schedule|book|plan|arrange|organize|send|post|publish|upload|submit|reply|forward|compose|delete|remove|edit|update|rename|invite|share|join|confirm|rsvp|buy|order|checkout|pay|reserve|fill|sign|apply|register)\b/i;
-    const _MUTATION_NOUN_RE = /\b(event|events|meeting|meetings|appointment|appointments|reminder|reminders|calendar|e-?mail|emails|message|messages|dm|post|posts|tweet|tweets|comment|comments|order|orders|booking|bookings|reservation|reservations|doc|document|documents|file|files|note|notes|task|tasks|list|lists|playlist|playlists|photo|photos|video|videos|call|calls|form|forms)\b/i;
+    const _MUTATION_VERB_RE = /\b(set|create|add|make|new|schedule|book|plan|arrange|organize|send|post|publish|upload|submit|reply|forward|compose|delete|remove|edit|update|rename|invite|share|join|confirm|rsvp|buy|order|checkout|pay|reserve|fill|sign|apply|register|complete|enter|populate)\b/i;
+    const _MUTATION_NOUN_RE = /\b(event|events|meeting|meetings|appointment|appointments|reminder|reminders|calendar|e-?mail|emails|message|messages|dm|post|posts|tweet|tweets|comment|comments|order|orders|booking|bookings|reservation|reservations|doc|document|documents|file|files|note|notes|task|tasks|list|lists|playlist|playlists|photo|photos|video|videos|call|calls|form|forms|application|applications|field|fields|survey|surveys)\b/i;
+    // Verb+noun corpus → concrete interactiveActions entry. Shared by the
+    // mutation post-guard and the unverified-claim backfill below — the
+    // user's own verbs are the cheapest, most deterministic evidence the
+    // interactive claim is real.
+    const _actionGuessFor = (corpus) => (
+      /\b(fill|submit|sign|complete|enter|populate)\b/i.test(corpus)
+          && /\b(form|forms|application|applications|field|fields|survey|surveys|questionnaire|questionnaires|sign-?up)\b/i.test(corpus) ? 'fill_form'
+        : /\b(send|reply|forward|compose|e-?mail|message|dm)\b/i.test(corpus) ? 'send_message'
+        : /\b(book|schedule|reserve|appointment|meeting|event|reminder|calendar)\b/i.test(corpus) ? 'book_reservation'
+        : /\b(buy|order|checkout|pay|cart|purchase)\b/i.test(corpus) ? 'add_to_cart'
+        : /\b(upload)\b/i.test(corpus) ? 'upload'
+        : 'create'
+    );
     if (parsed.taskType === 'browser' && webAccessMode !== 'interactive' && parsedTargetService
         && _MUTATION_VERB_RE.test(_lexicalCorpus) && _MUTATION_NOUN_RE.test(_lexicalCorpus)) {
-      const _act = /\b(send|reply|forward|compose|e-?mail|message|dm)\b/i.test(_lexicalCorpus) ? 'send_message'
-        : /\b(book|schedule|reserve|appointment|meeting|event|reminder|calendar)\b/i.test(_lexicalCorpus) ? 'book_reservation'
-        : /\b(buy|order|checkout|pay|cart|purchase)\b/i.test(_lexicalCorpus) ? 'add_to_cart'
-        : 'create';
+      const _act = _actionGuessFor(_lexicalCorpus);
       logger.info(`[classifyTask] mutation post-guard: webAccessMode ${webAccessMode}→interactive (service=${parsedTargetService}, action=${_act})`);
       webAccessMode = 'interactive';
       requiresDOM = true;
       if (!Array.isArray(parsed.interactiveActions) || !parsed.interactiveActions.length) {
         parsed.interactiveActions = [_act];
+      }
+    }
+
+    // Unverified 'interactive' claim — 'interactive' with ZERO actions means
+    // a browser session was asserted on no evidence. Runs AFTER every mode
+    // mutation (requiresDOM coerce, browser+none fail-safe, mutation
+    // post-guard) so a flipped mode can't slip through unverified (observed:
+    // "do some research…write a doc in google docs" → none→interactive+[]
+    // post-check → single_screen_goal baked a UI takeover + doc-dashboard
+    // session). The same binary verdict resolveReferencesV2 runs in-graph
+    // now runs at production — confirm BEFORE the 'view_page' backfill.
+    // Fails safe to interactive when the decision model is unreachable.
+    if (webAccessMode === 'interactive'
+        && !(Array.isArray(parsed.interactiveActions) && parsed.interactiveActions.length)) {
+      // Lexical backfill — when the ask itself names the mutation ("fill out
+      // this form"), the user's own verbs ARE the verification the binary
+      // question was groping for; no verdict needed (observed: the decision
+      // model answered 0 on "fill out this form application on this page" →
+      // public_read → live-page fill demoted to a public SERP).
+      const _verbGuess = _MUTATION_VERB_RE.test(_lexicalCorpus) && _MUTATION_NOUN_RE.test(_lexicalCorpus)
+        ? _actionGuessFor(_lexicalCorpus) : null;
+      if (_forcedInteractive) {
+        parsed.interactiveActions = ['view_page'];
+        _interactiveActions = parsed.interactiveActions;
+      } else if (_verbGuess) {
+        logger.info(`[classifyTask] interactive claim verified lexically — backfilling action '${_verbGuess}': "${userMessage.slice(0, 80)}"`);
+        parsed.interactiveActions = [_verbGuess];
+        _interactiveActions = parsed.interactiveActions;
+      } else {
+        const _verdict = await confirmWebAccessMode({
+          userMessage: classifiedMessage, llmBackend, logger,
+          askDecision: _askDec, extSessions: _boundSessions,
+          site: 'classifyTask.webAccessMode',
+        });
+        if (_verdict === 0) {
+          logger.info(`[classifyTask] interactive claim unverified (no actions) — downgrading to public_read: "${userMessage.slice(0, 80)}"`);
+          webAccessMode = 'public_read';
+          requiresDOM = false;
+          parsed.interactiveActions = [];
+          _interactiveActions = [];
+          parsed.isBrowseOnly = false;
+        } else {
+          parsed.interactiveActions = ['view_page'];
+          _interactiveActions = parsed.interactiveActions;
+        }
+      }
+    }
+
+    // Live-page referent guard — a deictic page/tab/site reference ("on this
+    // page", "what's on the page", "what this is telling me todo") asks about
+    // the LIVE surface, never episodic memory or general knowledge. The
+    // provider has answered these from memory (observed: "details of what
+    // this is telling me todo on this page" → workout memories). The caller
+    // attaches the concrete URL/session and validates/downgrades to 'screen'
+    // when nothing is bound. Action picks (command_automate etc.) stay —
+    // "click the first result on this page" already targets the live surface.
+    // For ACTION-shaped page asks ("fill out this form on this page") the
+    // live URL is still the right referent, but screen_intelligence is a
+    // READ intent — coercing it would (a) mislabel a mutation as a page
+    // read and (b) trip the action/passive coherence drop below, leaving
+    // suggestedIntent null. Action asks get the URL, keep their own pick.
+    const _livePageAsk = LIVE_PAGE_REF_RE.test(lexicalMessage);
+    const _passivePick = !parsed.suggestedIntent
+      || ['memory_retrieve', 'general_knowledge', 'web_search', 'memory_store'].includes(parsed.suggestedIntent);
+    const _PAGE_ACTION_RE = /\b(fill|submit|click|press|tap|select|choose|type|enter|check|upload|sign|complete|apply|paste|attach)\b/i;
+    const _actionShaped = (Array.isArray(parsed.interactiveActions) && parsed.interactiveActions.length > 0)
+      || _PAGE_ACTION_RE.test(lexicalMessage);
+    if (_livePageAsk && _passivePick && !parsed.activeDocRef
+        && (parsed.taskType === 'query' || parsed.taskType === 'browser' || parsed.taskType === 'ambiguous')) {
+      if (_actionShaped) {
+        logger.info(`[classifyTask] live-page referent + action ask — setting activeDocRef=url (keeping pick ${parsed.suggestedIntent || 'null'}): "${classifiedMessage.slice(0, 80)}"`);
+        parsed.activeDocRef = 'url';
+      } else {
+        logger.info(`[classifyTask] live-page referent + passive pick (${parsed.suggestedIntent || 'null'}) — coercing to activeDocRef=url: "${classifiedMessage.slice(0, 80)}"`);
+        parsed.activeDocRef = 'url';
+        parsed.suggestedIntent = 'screen_intelligence';
+        parsed.isScreenFollowUp = false;
+        parsed.needsFreshScreen = false;
       }
     }
 
@@ -1320,14 +1440,50 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
     // (observed on "print this page for me") — normalize rather than trust.
     const concreteDocRef = activeDocRef === 'file' || activeDocRef === 'url';
 
+    // executionIntent — the corrected single-step verdict the graph consumes.
+    // suggestedIntent stays the semantic pick ("what the user wants");
+    // executionIntent folds in the deterministic post-conditions parseIntentV2
+    // used to re-apply as per-node overrides: a resolved file/url referent
+    // reads via deterministic retrieval (command_automate), named-app UI
+    // inspection and spatial analysis need app.agent, conversation-recall and
+    // possessive personal-fact asks are memory_retrieve, scheduling always
+    // executes. Order mirrors the override chain: weakest (screen refinements)
+    // first, strongest (scheduling) last. 'multi_step' and contradictory/null
+    // suggestions abstain (null) — full decompose arbitration still runs.
+    const _execMsgNamesScreen = SCREEN_OBSERVATION_RE.test(lexicalMessage)
+      || /\b(screen|display|monitor|desktop)\b/i.test(lexicalMessage);
+    const _possessiveRecall = /\b(?:what|when|where|who|which)(?:'s|\s+(?:is|are|was|were|did|do|does))\s+my\b/i.test(lexicalMessage);
+    let _executionIntent = (_contradicts || _rawSuggested === 'multi_step') ? null : _rawSuggested;
+    if (_executionIntent === 'screen_intelligence'
+        && ((parsed.isAppUiInspection === true && parsedTargetService)
+          || parsed.isSpatialAnalysis === true
+          || (concreteDocRef && !_execMsgNamesScreen))) {
+      _executionIntent = 'command_automate';
+    }
+    if (parsed.isConversationRecall === true && _executionIntent !== 'memory_retrieve') {
+      _executionIntent = 'memory_retrieve';
+    }
+    if ((_rawSuggested === 'memory_retrieve' || _possessiveRecall)
+        && ['question', 'general_knowledge', 'web_search', 'command_automate'].includes(_executionIntent)) {
+      _executionIntent = 'memory_retrieve';
+    }
+    if (parsed.taskType === 'scheduling' && _executionIntent !== 'command_automate') {
+      _executionIntent = 'command_automate';
+    }
+
     return _applyScreenDetect(_withResolution({
       taskType:            parsed.taskType           || _default.taskType,
       isFollowUp:          parsedIsFollowUp,
       followUpTarget:      parsedFollowUpTarget,
       needsClarification:  !!parsed.needsClarification,
       targetService:       parsedTargetService,
+      researchSubject:     typeof parsed.researchSubject === 'string' && parsed.researchSubject ? parsed.researchSubject : null,
       isRecurring:         !!parsed.isRecurring,
-      isBrowseOnly:        !!parsed.isBrowseOnly,
+      // isBrowseOnly marks "browse a named service's UI" — with no surface
+      // there is nothing to browse; a bare public-research claim must not
+      // pin the handoff lane (observed: handshake research → isBrowseOnly
+      // vetoed web_search alongside the invented targetService).
+      isBrowseOnly:        !!parsed.isBrowseOnly && !!parsedTargetService,
       requiresDOM,
       isScreenFollowUp:    concreteDocRef ? false : parsedIsScreenFollowUp,
       needsFreshScreen:    concreteDocRef ? false : !!parsed.needsFreshScreen,
@@ -1345,6 +1501,7 @@ async function classifyTask(userMessage, conversationHistory, llmBackend, logger
       newDestination:      !!parsed.newDestination,
       mediaListing:        _VALID_MEDIA_LISTINGS.has(parsed.mediaListing) ? parsed.mediaListing : 'none',
       suggestedIntent:     _contradicts ? null : _rawSuggested,
+      executionIntent:     _executionIntent,
       isScreenOutput:      !!parsed.isScreenOutput,
       screenOutputAction:  ['show', 'clear'].includes(parsed.screenOutputAction) ? parsed.screenOutputAction : null,
       screenOutputKind:    ['text', 'emoji', 'image', 'chart', 'effect', 'alert', 'deck', 'scene', 'doc', 'three'].includes(parsed.screenOutputKind) ? parsed.screenOutputKind : null,

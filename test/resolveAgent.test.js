@@ -505,6 +505,107 @@ async function runTests() {
     }
   });
 
+  section('Live-page gate — unbound extension (observed incident)');
+  // task_8ed46ab9: "explain to me what's on this page" on an UNBOUND Chrome
+  // window. resolveReferencesV2 resolved the SERP URL into activeDocTarget via
+  // the frontmost-app path, but _extConnected was false — the old gate
+  // required extension connectivity, so it missed and the selection LLM asked
+  // "Which page would you like me to explain?" → QuestionCard.
+  const _liveAgents = [{ id: 'gmail.agent', name: 'Gmail' }, { id: 'slack.agent', name: 'Slack' }];
+
+  await it('query + activeDocRef:url + activeDocTarget (no extension) → skips LLM selection', async () => {
+    const msg = 'explain to me what\'s on this page';
+    const result = await resolveAgent({
+      message: msg, resolvedMessage: msg,
+      llmBackend: { async generateAnswer() { throw new Error('LLM selection should not run for a resolved live-page subject'); } },
+      mcpAdapter: makeMcpAdapter({ registeredAgents: _liveAgents }),
+      logger: console, intent: { type: 'command_automate' },
+      _taskClassification: { taskType: 'query', activeDocRef: 'url', activeDocTarget: 'https://www.google.com/search?q=chinese+MSS' },
+      _extConnected: false,
+      _priorScreenContext: { appName: 'Google Chrome', windowTitle: 'chinese MSS - Google Search', url: 'https://www.google.com/search?q=chinese+MSS' },
+    });
+    const agents = result.resolveAgentResult?.agents;
+    if (!Array.isArray(agents) || agents.length !== 0) throw new Error(`expected no agents, got ${JSON.stringify(agents)}`);
+    if (result.resolveAgentResult?.question !== null) throw new Error(`expected question:null, got ${JSON.stringify(result.resolveAgentResult?.question)}`);
+  });
+
+  await it('live-page task on priorScreenContext.url alone → skips LLM selection', async () => {
+    const msg = 'sum up the good comments on this page';
+    const result = await resolveAgent({
+      message: msg, resolvedMessage: msg,
+      llmBackend: { async generateAnswer() { throw new Error('LLM selection should not run'); } },
+      mcpAdapter: makeMcpAdapter({ registeredAgents: _liveAgents }),
+      logger: console, intent: { type: 'command_automate' },
+      _taskClassification: { taskType: 'browser', activeDocRef: 'url', activeDocTarget: 'https://youtube.com/watch?v=abc' },
+      _priorScreenContext: { appName: 'Google Chrome', url: 'https://youtube.com/watch?v=abc' },
+    });
+    if (result.resolveAgentResult?.question !== null) throw new Error('expected no question');
+  });
+
+  await it('live-page task naming a service → LLM selection still runs', async () => {
+    const msg = 'post a summary of this page to slack';
+    const result = await resolveAgent({
+      message: msg, resolvedMessage: msg,
+      llmBackend: {
+        async generateAnswer() {
+          return JSON.stringify({ agents: [{ agentId: 'slack.agent', role: 'post the summary', exists: true }], reasoning: 'slack named', question: null });
+        },
+      },
+      mcpAdapter: makeMcpAdapter({ registeredAgents: _liveAgents }),
+      logger: console, intent: { type: 'command_automate' },
+      _taskClassification: { taskType: 'browser', activeDocRef: 'url', activeDocTarget: 'https://youtube.com/watch?v=abc', targetService: 'slack' },
+      _priorScreenContext: { appName: 'Google Chrome', url: 'https://youtube.com/watch?v=abc' },
+    });
+    const agents = result.resolveAgentResult?.agents || [];
+    if (!agents.length || !String(agents[0].agentId).includes('slack')) {
+      throw new Error(`expected slack agent selected, got ${JSON.stringify(agents)}`);
+    }
+  });
+
+  await it('non-resolved surface with no page evidence → LLM question still surfaces (no drop)', async () => {
+    // The bug class is "asked about an already-resolved referent" — when
+    // nothing is resolved the question is legitimate and must reach the user.
+    const msg = 'explain the quarterly report';
+    let asked = null;
+    const result = await resolveAgent({
+      message: msg, resolvedMessage: msg,
+      llmBackend: {
+        async generateAnswer() {
+          return JSON.stringify({ agents: [], reasoning: 'no matching agent', question: 'Which page would you like me to explain?' });
+        },
+      },
+      mcpAdapter: makeMcpAdapter({ registeredAgents: _liveAgents }),
+      logger: console, intent: { type: 'command_automate' },
+      _taskClassification: { taskType: 'query' },
+      gatherAnswerCallback: async (q) => { asked = q; return null; },
+    });
+    if (asked !== 'Which page would you like me to explain?') {
+      throw new Error(`expected the page-identity question to surface when nothing is resolved, got ${JSON.stringify(asked)}`);
+    }
+  });
+
+  await it('LLM page-identity question on a resolved surface → dropped to passthrough', async () => {
+    // Second safety net: even when the skip-gate misses (e.g. taskType not in
+    // the gate list) and the LLM emits "which page?", the identity drop kills
+    // it before the QuestionCard.
+    const msg = 'tell me about the discussion here';
+    let asked = null;
+    const result = await resolveAgent({
+      message: msg, resolvedMessage: msg,
+      llmBackend: {
+        async generateAnswer() {
+          return JSON.stringify({ agents: [], reasoning: 'unclear', question: 'Which page are you referring to?' });
+        },
+      },
+      mcpAdapter: makeMcpAdapter({ registeredAgents: _liveAgents }),
+      logger: console, intent: { type: 'command_automate' },
+      _taskClassification: { taskType: 'ambiguous', activeDocRef: 'url', activeDocTarget: 'https://news.ycombinator.com/' },
+      gatherAnswerCallback: async (q) => { asked = q; return null; },
+    });
+    if (asked !== null) throw new Error(`expected no user-facing question, got ${JSON.stringify(asked)}`);
+    if (result.resolveAgentResult?.question !== null) throw new Error('expected question:null after identity drop');
+  });
+
   console.log(`\n${'─'.repeat(72)}`);
   if (_failed === 0) {
     console.log(`✅ All ${_passed} tests passed.`);

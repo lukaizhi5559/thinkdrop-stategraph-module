@@ -50,6 +50,7 @@ const planExecutorNode = require('./nodes/planExecutor');
 const preflightAgentsNode = require('./nodes/preflightAgents');
 const resolveAgentNode = require('./nodes/resolveAgent');
 const screenOutputNode = require('./nodes/screenOutput');
+const { wrapGatherAnswer } = require('./utils/askBoundary');
 
 // assessRisk and detectOperationType removed — grill-mode pipeline deleted
 
@@ -552,7 +553,11 @@ class StateGraphBuilder {
     return new StateGraph(_wrapNodesWithProgress(nodes), edges, {
       logger,
       mcpAdapter,
-      debug: options.debug || false
+      debug: options.debug || false,
+      // Ask boundary: once a live surface/referent is resolved, page-identity
+      // and tab-choice questions can never reach the user — the filter sees
+      // current state at every ask, covering every downstream node uniformly.
+      wrapGatherAnswer,
     });
   }
 
